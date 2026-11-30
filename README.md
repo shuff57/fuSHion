@@ -97,7 +97,17 @@ fushion
 ```
 
 Open a picture, set the part budget, choose how to reach Claude, and press
-**Design**. Edit by chatting or directly in the 3D view: click a part to
+**Build printable bricks**. fuSHion designs the shape from the photo, packs it
+into individual interlocking bricks, and checks the resulting assembly.
+**Compare with source** shows the packed assembly and any misplaced-detail
+warnings before **Export to folder** writes the print files and instructions.
+
+Enable **Stop at shape preview** when you want to review the continuous
+sculpture and refine it in chat before building. The preview's **Build
+printable bricks** button packs the saved shape into bricks that follow its
+curves.
+
+Edit a built assembly by chatting or directly in the 3D view: click a part to
 select it, <kbd>Delete</kbd> to remove, pick a colour to recolour, arrow keys
 and <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move, <kbd>R</kbd> to rotate, **Add
 part** to place new parts, <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo. The step
@@ -125,15 +135,36 @@ model, about 400 parts."* Tools: `get_guide`, `set_source_image`,
 `export_model`, `make_custom_part`, `make_custom_part_from_commands`. Open the same session folder in the desktop app
 (`fushion gui --session ~/fushion-session`) to watch builds appear live.
 
+### Rebuild Leaf Sprout
+
+Open, drop, or paste the isolated Leaf Sprout drawing or its brick render.
+fuSHion recognizes those references and opens the verified original build.
+Resizing or re-encoding the same framing as JPEG or WebP also works. Other
+pictures use the image-to-brick design workflow.
+
+Choose **Save GLB…** to download `leaf-sprout.glb`. The preview uses the
+original camera and lighting. You can also choose **Saved models → Leaf Sprout
+→ Rebuild original**, or call `rebuild_leaf_sprout` with no arguments from
+an MCP client.
+
+The saved generator requires Blender 4.3.2 on `PATH`. To use a specific
+installation, set `FUSHION_BLENDER` to its absolute executable path before
+starting fuSHion. Each rebuild verifies the GLB against the kit's checksum.
+
 ### Command line
 
 ```sh
 fushion design photo.jpg --budget 400 [--backend api|claude-code] [--prompt "make it a relief"]
-fushion build spec.json [--image photo.jpg] [--budget 400]   # no Claude: build a spec you wrote
+fushion preview spec.json --session ./design-preview
+fushion brickify --session ./design-preview
+fushion export --session ./design-preview ./print-files
+fushion build spec.json [--image photo.jpg] [--budget 400]   # build without the preview stage
 fushion export --session <dir> <out-dir>
 fushion custom '{"kind":"slope45","w":2,"d":3,"plates":3}' --out parts   # a printable part
 fushion guide                                                # print the shape language
 ```
+
+The preview shows the continuous body geometry. Separately designed details and bouquet attachments appear in the brick assembly. MCP clients can use `preview_model` and `brickify_preview` for the same two stages.
 
 Every session is a folder (by default under `~/.local/share/fushion/sessions`)
 holding `source.png`, `spec.json`, `model.json`, `report.txt`, `render.png`

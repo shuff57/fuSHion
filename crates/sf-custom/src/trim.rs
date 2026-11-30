@@ -889,6 +889,7 @@ fn build_trimmed_once(shape: &CustomShape, p: &StudProfile, jitter: f64) -> Resu
         label,
         trim: Some(trim),
         sockets,
+        side_studs,
     } = shape
     else {
         return Err(CustomError::InvalidShape(
@@ -936,6 +937,18 @@ fn build_trimmed_once(shape: &CustomShape, p: &StudProfile, jitter: f64) -> Resu
             dropped.push((i, j));
         }
     }
+    // Side studs (face plates hang on them) are built with the plain brick; the trim must
+    // keep each one and the wall behind it (the engine adds a protect box for it).
+    let sides: Vec<sf_core::SideStud> = side_studs
+        .iter()
+        .map(|s| sf_core::SideStud {
+            cell: (
+                (i32::from(s.cell.0) - i0) as u8,
+                (i32::from(s.cell.1) - j0) as u8,
+            ),
+            ..*s
+        })
+        .collect();
     let plain = CustomShape::Printed {
         cells: norm.clone(),
         plates: *plates,
@@ -943,6 +956,7 @@ fn build_trimmed_once(shape: &CustomShape, p: &StudProfile, jitter: f64) -> Resu
         label: label.clone(),
         trim: None,
         sockets: None,
+        side_studs: sides.clone(),
     };
     let plan = plan_with(&plain, p, Some(&keep))?;
     // 1. The plain brick, checked against its closed-form volume and box (its mesh is only
@@ -1123,6 +1137,26 @@ fn build_trimmed_once(shape: &CustomShape, p: &StudProfile, jitter: f64) -> Resu
     }
     let tboxes = merge_boxes(tboxes, region, Some(&shapes));
     let kept_t = |q: [f64; 3]| inside_s(&shapes, q) || tboxes.iter().any(|b| in_box(b, q));
+    for sd in &sides {
+        // The stud's root, just outside the wall, and the wall behind it.
+        let (nx, ny) = sd.face.normal();
+        let (cx, cy) = (
+            (f64::from(sd.cell.0) + 0.5) * p.pitch,
+            (f64::from(sd.cell.1) + 0.5) * p.pitch,
+        );
+        let z = h - f64::from(sd.below_top_mm);
+        // Near its tip, and in the wall behind it.
+        let face = p.pitch / 2.0 - p.clearance;
+        for reach in [face + sf_core::face::SIDE_STUD_HEIGHT - 0.2, face - p.wall / 2.0] {
+            let q = [cx + f64::from(nx) * reach, cy + f64::from(ny) * reach, z];
+            if !kept_t(q) {
+                return Err(bad(format!(
+                    "the trim cuts the side stud on cell {:?}; give it a protect box",
+                    sd.cell
+                )));
+            }
+        }
+    }
     let mut needs_fill = false;
     'scan: for a in 0..((bhi[0] - blo[0]) / 0.5) as i32 {
         for b in 0..((bhi[1] - blo[1]) / 0.5) as i32 {

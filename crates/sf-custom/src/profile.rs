@@ -2,6 +2,7 @@
 
 use crate::{CustomError, Result};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::SQRT_2;
 
 /// The shape of the studs on top of a brick.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +79,63 @@ pub enum StudStyle {
         #[serde(default = "default_pocket_margin")]
         pocket_margin: f64,
     },
+    /// The **X2** stud, confirmed by test prints: a hollow round stud split into fingers
+    /// that flare out near the top, so the fingers spring in as a tube or wall squeezes them.
+    /// It stands in a groove cut round it in the top, which lengthens the fingers.
+    ///
+    /// Seen from the side: the neck is [`StudProfile::stud_diameter`] (Ø4.8) from the groove's
+    /// floor (`groove_depth` under the top face) up to `neck_height` above the top face; it
+    /// widens to `flare_diameter` at `flare_height`, then narrows to `tip_diameter` at the
+    /// top, [`StudProfile::stud_height`] above the top face (a lead-in). A bore of
+    /// `bore_diameter` runs from the top down to the groove's floor, and `slits` straight slits
+    /// `slit_width` wide (one along X; with 2, a second along Y) cut it into fingers down to the
+    /// groove's floor. The groove is a Ø`groove_diameter` pocket round each stud.
+    Flared {
+        /// Widest diameter, at `flare_height` (X2: 5.00 mm).
+        flare_diameter: f64,
+        /// Diameter at the very top (the lead-in), mm.
+        tip_diameter: f64,
+        /// Height above the top face where the neck starts to widen, mm.
+        neck_height: f64,
+        /// Height above the top face of the widest point, mm.
+        flare_height: f64,
+        /// Diameter of the bore, mm.
+        bore_diameter: f64,
+        /// Width of each slit, mm.
+        slit_width: f64,
+        /// Number of slits: 1 (two fingers) or 2 crossed (four fingers, X2).
+        slits: u8,
+        /// Diameter of the groove round each stud, mm.
+        groove_diameter: f64,
+        /// Depth of the groove below the top face, mm.
+        groove_depth: f64,
+    },
+}
+
+impl StudStyle {
+    /// The X2 stud: Ø5.00 flare, four fingers (two crossed 0.5 mm slits), Ø2.6 bore, flare
+    /// from 0.6 to 1.25 mm above the top, Ø4.4 at the top, in a Ø5.8 × 0.6 mm groove.
+    pub fn x2() -> Self {
+        StudStyle::Flared {
+            flare_diameter: 5.0,
+            tip_diameter: 4.4,
+            neck_height: 0.6,
+            flare_height: 1.25,
+            bore_diameter: 2.6,
+            slit_width: 0.5,
+            slits: 2,
+            groove_diameter: 5.8,
+            groove_depth: 0.6,
+        }
+    }
+
+    /// The radius a stud of this style reaches out to (its flare, for a flared stud).
+    pub fn outer_radius(&self, stud_diameter: f64) -> f64 {
+        match *self {
+            StudStyle::Flared { flare_diameter, .. } => flare_diameter.max(stud_diameter) / 2.0,
+            _ => stud_diameter / 2.0,
+        }
+    }
 }
 
 /// Solid cap a Slant v2 lobe keeps beyond its slot's hook, in mm.
@@ -146,6 +204,10 @@ pub struct StudProfile {
     /// from below (see [`crate::socket`]). `None`: the plain hollow of the stud style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<crate::socket::SocketSpec>,
+    /// Split tubes with a cone at the root, and walls lined to grip where there is no tube
+    /// (see [`crate::split`]). `None`: plain tubes and walls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<crate::split::SplitSpec>,
 }
 
 /// Thickness of a centre rib, in mm.
@@ -182,9 +244,10 @@ fn default_rib_interference() -> f64 {
 }
 
 impl Default for StudProfile {
-    /// The fused profile, [`StudProfile::fused`]: the one every user-facing path builds.
+    /// The split-fit profile, [`StudProfile::split_fit`]: the one every user-facing path
+    /// builds.
     fn default() -> Self {
-        Self::fused()
+        Self::split_fit()
     }
 }
 
@@ -213,6 +276,35 @@ impl StudProfile {
             wall_rib_interference: default_rib_interference(),
             edge_radius: 0.0,
             socket: None,
+            split: None,
+        }
+    }
+
+    /// **The profile fuSHion builds its printed bricks with**: the fits confirmed by test
+    /// prints (2026-11-25).
+    /// * **X2 studs** ([`StudStyle::x2`]): hollow, four fingers, Ø5.00 flare, 1.7 mm tall, in a
+    ///   0.6 mm groove (the top is 1.25 mm thick so 0.65 mm stays under the groove).
+    /// * **L2 tubes**: split tubes Ø6.76 (r 3.38, 0.12 mm into a Ø4.8 stud), bore Ø4.84, slit
+    ///   0.75 mm across, with a cone at the root (cone L) that stiffens where the tube hangs
+    ///   from the top ([`crate::split::SplitSpec::l2_e3`]).
+    /// * **E3 walls**: where a stud has no tube beside it (1-wide bricks and arms), the walls
+    ///   are lined so the hollow is 4.50 mm across, 0.15 mm into each side of a Ø4.8 stud,
+    ///   with a 0.2 mm × 0.4 mm lead-in at the bottom.
+    ///
+    /// Any footprint works (a 1×1 too). No centre ribs (they would stop the tubes flexing),
+    /// 0.4 mm rounded vertical edges, a 0.3 mm bottom chamfer (also the tubes' lead-in).
+    pub fn split_fit() -> Self {
+        Self {
+            stud_height: 1.7,
+            top_thickness: 1.25,
+            tube_outer_diameter: 6.76,
+            tube_inner_diameter: 4.84,
+            stud_style: StudStyle::x2(),
+            center_ribs: false,
+            bottom_chamfer: 0.3,
+            edge_radius: 0.4,
+            split: Some(crate::split::SplitSpec::l2_e3()),
+            ..Self::standard_fdm()
         }
     }
 
@@ -321,7 +413,7 @@ impl StudProfile {
     pub fn wall_rib_protrusion(&self) -> f64 {
         let r = self.stud_diameter / 2.0;
         let reach = match self.stud_style {
-            StudStyle::Solid => r,
+            StudStyle::Solid | StudStyle::Flared { .. } => r,
             StudStyle::SlantV2 { .. } => {
                 let s = FUSED_RIB_OFFSET - WALL_RIB_WIDTH / 2.0;
                 (r * r - s * s).max(0.0).sqrt()
@@ -427,6 +519,69 @@ impl StudProfile {
         }
         if let StudStyle::SlantV2 { .. } = self.stud_style {
             crate::slant::Lobe::new(self)?;
+        }
+        if let StudStyle::Flared {
+            flare_diameter,
+            tip_diameter,
+            neck_height,
+            flare_height,
+            bore_diameter,
+            slit_width,
+            slits,
+            groove_diameter,
+            groove_depth,
+        } = self.stud_style
+        {
+            let named = [
+                ("flare_diameter", flare_diameter),
+                ("tip_diameter", tip_diameter),
+                ("neck_height", neck_height),
+                ("flare_height", flare_height),
+                ("bore_diameter", bore_diameter),
+                ("slit_width", slit_width),
+                ("groove_diameter", groove_diameter),
+                ("groove_depth", groove_depth),
+            ];
+            for (name, v) in named {
+                if !(v.is_finite() && v > 0.0) {
+                    return bad(format!("{name} must be a positive number of mm, got {v}"));
+                }
+            }
+            let r = self.stud_diameter / 2.0;
+            if !(neck_height < flare_height && flare_height < self.stud_height) {
+                return bad("a flared stud needs neck_height < flare_height < stud_height".into());
+            }
+            if flare_diameter < self.stud_diameter || tip_diameter > flare_diameter {
+                return bad("a flared stud widens from its neck and narrows to its tip".into());
+            }
+            if bore_diameter / 2.0 > r - 0.6 || bore_diameter >= tip_diameter - 1.2 {
+                return bad("a flared stud's bore leaves fingers under 0.6 mm thick".into());
+            }
+            if !(slits == 1 || slits == 2) {
+                return bad(format!("a flared stud has 1 or 2 slits, not {slits}"));
+            }
+            // The crossed slits meet inside the bore.
+            if slit_width / SQRT_2 >= bore_diameter / 2.0 || slit_width < 0.3 {
+                return bad("flared-stud slits must be 0.3 mm or more and meet inside the bore".into());
+            }
+            if groove_diameter <= flare_diameter + 0.4 {
+                return bad("the groove must reach past the flare".into());
+            }
+            if groove_diameter / 2.0 > self.pitch / 2.0 - self.clearance - 0.4 {
+                return bad("the groove would leave under 0.4 mm to the outside face".into());
+            }
+            if self.top_thickness - groove_depth < 0.6 {
+                return bad("the groove leaves under 0.6 mm of top under it".into());
+            }
+        }
+        if let Some(s) = &self.split {
+            if self.socket.is_some() {
+                return bad("split tubes and compliant sockets don't go together".into());
+            }
+            if matches!(self.stud_style, StudStyle::SlantV2 { .. }) {
+                return bad("split tubes go with round or flared studs".into());
+            }
+            s.validate(self)?;
         }
         Ok(())
     }

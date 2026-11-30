@@ -41,9 +41,18 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn type1_line(p: &Placement) -> String {
+/// An LDraw colour field: the code, or for a colour taken from a picture (codes from 1000, not
+/// LDraw's) its direct colour `0x2RRGGBB`.
+fn colour_field(code: ColorId, palette: &Palette) -> String {
+    match palette.get(code) {
+        Some(c) if code >= 1000 => format!("0x2{:02X}{:02X}{:02X}", c.rgb[0], c.rgb[1], c.rgb[2]),
+        _ => code.to_string(),
+    }
+}
+
+fn type1_line(p: &Placement, palette: &Palette) -> String {
     let (pos, m) = p.ldraw_transform();
-    let mut s = format!("1 {}", p.color);
+    let mut s = format!("1 {}", colour_field(p.color, palette));
     for v in pos.iter().chain(m.iter().flatten()) {
         s.push(' ');
         s.push_str(&fmt_num(*v));
@@ -89,7 +98,7 @@ pub fn write_ldr(model: &Model, palette: &Palette) -> String {
     }
     for step in steps {
         for i in step {
-            out.push_str(&type1_line(&model.placements[i]));
+            out.push_str(&type1_line(&model.placements[i], palette));
             out.push('\n');
         }
         out.push_str("0 STEP\n");

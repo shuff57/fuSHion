@@ -1,5 +1,5 @@
 //! Flower species (after LEGO's Botanical bouquets): each builds into one watertight body on
-//! its socket base, with a display mesh within budget, and says whether it needs supports.
+//! its socket base and says whether it needs supports. Head previews retain their full surfaces.
 
 use serde_json::{Value, json};
 use sf_custom::{DISPLAY_TRIANGLES, Detail, SPECIES, analyze_stl, detail_template};
@@ -15,7 +15,20 @@ fn build(name: &str, mut params: Value) -> Detail {
     for s in &g.sockets {
         assert!(g.cells.contains(s), "{name}: socket {s:?} outside its cells");
     }
-    assert!(g.mesh.indices.len() / 3 <= DISPLAY_TRIANGLES, "{name}: display mesh too big");
+    if matches!(name, "rose" | "daisy" | "aster" | "gerbera" | "poppy" | "cornflower") {
+        let mut edges = std::collections::HashMap::new();
+        for &[a, b, c] in g.mesh.indices.as_chunks::<3>().0 {
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                *edges.entry((from, to)).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            edges.iter().all(|(&(a, b), &count)| count == 1 && edges.get(&(b, a)) == Some(&1)),
+            "{name}: preview surface has open or inconsistent edges"
+        );
+    } else {
+        assert!(g.mesh.indices.len() / 3 <= DISPLAY_TRIANGLES, "{name}: display mesh too big");
+    }
     assert!(!g.mesh.indices.is_empty());
     eprintln!(
         "{name}: {:.1} s, {:.0} mm³, supports {} ({:.1} mm²), {} display triangles",

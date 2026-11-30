@@ -94,6 +94,8 @@ impl Placement {
     /// Fraction of the bounding volume that is solid (for mass).
     pub fn fill_fraction(&self) -> f32 {
         match (&self.custom, self.def()) {
+            // A face plate is a 4 mm plate in a box a stud or two deep, inside its outline.
+            (Some(c), _) if c.face_plate => 0.3,
             (Some(c), _) => {
                 let [x, z] = c.size();
                 c.cells.len() as f32 / (x as f32 * z as f32).max(1.0)
@@ -178,6 +180,22 @@ impl Placement {
             }
         }
         out
+    }
+
+    /// The side studs of a printed brick in grid terms: each stud's column `(x, z)`, the
+    /// wall it stands on (turned with the part) and its centre's height under the part's top
+    /// (mm).
+    pub fn side_studs(&self) -> Vec<((i32, i32), crate::face::Face, f32)> {
+        let Some(c) = &self.custom else { return Vec::new() };
+        c.side_studs
+            .iter()
+            .map(|s| (self.local_to_grid(s.cell.0, s.cell.1), s.face.rotated(self.rot), s.below_top_mm))
+            .collect()
+    }
+
+    /// Whether this is a printed face plate.
+    pub fn is_face_plate(&self) -> bool {
+        self.custom.as_deref().is_some_and(|c| c.face_plate)
     }
 
     /// The plate level just above the part.

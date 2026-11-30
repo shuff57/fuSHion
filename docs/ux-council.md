@@ -1,0 +1,208 @@
+# fuSHion UX council
+
+Each item locked by the owner must keep the property it protects. Recapture the approved scenes before closing a later phase. This grade-only run establishes a baseline and has no locks.
+
+## Panel
+
+Two independent DeepSeek V4.1 Flash reviews through Ollama Cloud at high effort. Both reviewers saw the same images.
+
+## Baseline
+
+Retrospective grade of the running build from before the brief slicer handoff polish. The shots came from one pre-fix executable in a 1440 × 1050 Xvfb display with a scratch HOME and a fresh session seeded with the Leaf Sprout cartoon. This was a local build from a dirty checkout, with no matching standalone commit recorded. All four scenes are idle, so responsiveness during a job was unobserved. The post-fix UI was not graded.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | - | 6.2 | 6.0 | 6.1 | Fitts 5.0: (design) The primary action is about 26 px tall and the tabs and nav chips about 24-27 px, so every click in the main flow needs more pointer precision than desktop software normally asks for. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | - | 5.4 | 5.5 | 5.5 | Cognitive Load 5.0: (design) The rail exposes AI providers and internals (Claude API (your key), Codex: GPT Sol (your ChatGPT subscription), codex CLI not found on PATH, run 'fusion sync' for LDraw parts) that a first-time user must decode before pressing the main button. |
+| C, familiar patterns and forgiving input | Jakob, Postel | - | 5.2 | 5.5 | 5.3 | Postel 5.0: (design) The blocked option reports 'codex CLI not found on PATH', which names a technical condition rather than the problem and its fix in plain words. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | - | 4.4 | 5.5 | 5.0 | Goal-Gradient 4.0: (instructions) The five steps are a flat unnumbered list with no check marks or 'step 2 of 5', so a user partway through the kit cannot see how much is left. |
+
+| Phase | Law | Judge 1 | Judge 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 6.0 | 6.0 |
+| A | Proximity | 7.0 | 6.0 |
+| A | Von Restorff | 7.0 | 6.0 |
+| A | Fitts | 5.0 | 5.0 |
+| B | Cognitive Load | 5.0 | 5.0 |
+| B | Hick | 6.0 | 6.0 |
+| B | Miller | 5.0 | 5.0 |
+| B | Serial Position | 7.0 | 8.0 |
+| B | Tesler | 5.0 | 6.0 |
+| C | Jakob | 5.0 | 6.0 |
+| C | Postel | 5.0 | 5.0 |
+| D | Doherty | no score | no score |
+| D | Goal-Gradient | 4.0 | 4.0 |
+| D | Zeigarnik | 5.0 | 7.0 |
+| D | Peak-End | 4.0 | 6.0 |
+
+## Scenes
+
+| ID | Screen and state |
+|---|---|
+| design | Design tab with the cartoon and R05 preview |
+| assembly | Assembly tab on the recognized R05 kit |
+| plate | Build plate with filament choices and slicer actions |
+| instructions | Instructions and fit-test downloads |
+
+## Builder notes
+
+- Baseline captures and both raw judge scorecards are in `/tmp/fushion-council-baseline.3Txy3C`.
+- Grade-only. No UI code was changed during this run.
+
+## Round 1 · Layout and navigation
+
+Two independent DeepSeek V4.1 Flash grades at high effort. Captures: `../ux-captures/phase-a-r1/`. Idle screenshots only. The archived baseline images became unavailable, so the comparison uses recorded scores without a pixel diff.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 6.1 | 5.6 | 6.4 | 6.0 | Fitts 5.5: (plate) The only primary on the busiest screen sits at y 750 in the bottom-left corner, roughly 500 px from the plate preview it acts on, while the eye finishes on the plate at the right. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 5.5 | 4.7 | 5.3 | 5.0 | Cognitive Load 4.0: (instructions) Every step is written in part codes the user has never seen mapped to an object (B01 through B12, B04-A and B04-C, B08-A and B08-C, B11-A and B11-C, B10-B) alongside stud pitches and the swap-map parts list, so the assembly page is unreadable to the audience it is for. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 5.3 | 5.0 | 6.0 | 5.5 | Postel 5.0: (design) The rejection describes a missing binary on a search path rather than what the user lost and how to get it back. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 5.0 | 4.1 | 4.2 | 4.2 | Goal-Gradient 3.5: (instructions) Five steps are unnumbered with no done ticks and no step counter, so an assembler has no sense of place or progress. |
+
+## Round 2 · Simplify choices
+
+Two independent DeepSeek V4.1 Flash grades at high effort. Four idle captures in `../ux-captures/phase-b-r2/`.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 6.0 | 6.0 | 6.0 | 6.0 | Aesthetic-Usability 6.0: (design) A bare lower-case 'session' word sits beside the 'Session' pill, reading as a stray duplicate label with no meaning of its own. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 5.0 | 6.2 | 5.0 | 5.6 | Cognitive Load 5.0: (design) A whole chat pane and composer sit in the rail beside the picture job and the 'Review the kit' action, so the screen asks the user to hold two unrelated jobs at once. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 5.5 | 6.5 | 5.0 | 5.8 | Jakob 5.5: (plate) Each colour row is a swatch, a name and a dropdown with no checkbox or chosen marker, so it is unclear whether a colour is included in the print or just offered. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 4.2 | 4.5 | 4.0 | 4.2 | Goal-Gradient 4.0: (design) The tabs look identical whichever stages are finished, so returning to a kit gives no read of what is done and what is left. |
+
+## Round 3 · Progress and completion
+
+Two independent high-effort DeepSeek V4.1 Flash grades. Scores use the same four idle tabs as prior rounds. Separate captures verify checklist completion and persistence after reopening. Save dialogs, live slicer launch and job latency were outside this round.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 6.1 | 7.0 | 7.4 | 7.2 | Fitts 6.5: (instructions) The circles that mark a stage done are only about 27 px across and Settings is about 26 px tall, both under the 32 px desktop target. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 5.5 | 6.8 | 6.6 | 6.7 | Cognitive Load 6.0: (instructions) Every step carries raw part codes such as rows B01 to B12 and arms B04-A and B04-C in the main UI, which the user must read or learn to skip. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 5.3 | 6.5 | 6.8 | 6.7 | Jakob 6.5: (instructions) Five independent steps use a circular control that users read as a single-select radio group rather than square checkboxes. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 5.0 | 6.4 | 5.8 | 6.1 | Doherty 4.0: (assembly) The only job-state signal is a static phrase with no stage, elapsed time or Stop, so a long export would look identical to a finished one. |
+
+| Phase | Law | Judge 1 | Judge 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 7.0 | 8.0 |
+| A | Proximity | 7.0 | 8.0 |
+| A | Von Restorff | 7.0 | no score |
+| A | Fitts | 7.0 | 6.0 |
+| B | Cognitive Load | 6.0 | no score |
+| B | Hick | 7.0 | 6.0 |
+| B | Miller | 7.0 | 7.0 |
+| B | Serial Position | 8.0 | no score |
+| B | Tesler | 8.0 | 7.0 |
+| C | Jakob | 6.0 | 7.0 |
+| C | Postel | 7.0 | 6.0 |
+| D | Doherty | no score | 4.0 |
+| D | Goal-Gradient | 7.0 | 6.0 |
+| D | Zeigarnik | 7.0 | 7.0 |
+| D | Peak-End | 6.0 | 5.0 |
+
+## Round 4 · Click targets, instructions and build feedback
+
+2026-11-30. Built from `c64654a` plus the shared working tree changes. Two independent high-effort DeepSeek V4.1 Flash grades via Ollama Cloud, using the same four idle scenes as Round 3. The start column holds the Round 3 means. Captures and the capture script are in `../ux-captures/phase-abcd-r4/`.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 7.2 | 6.5 | 5.0 | 5.8 | Fitts 5.0. The Build plate filament selectors are smaller than the 32 px sidebar actions. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 6.7 | 6.0 | 6.0 | 6.0 | Cognitive Load 5.0. A build duration remains in the header across tabs once the files are ready. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 6.7 | 7.0 | 5.8 | 6.4 | Jakob 6.5. Save & open in slicer is amber even when disabled. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 6.1 | 6.0 | 5.5 | 5.8 | Zeigarnik 5.2. “Saved with this session” leaves the return behavior unclear to the judges. |
+
+| Phase | Law | Judge 1 | Judge 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 6.0 | 5.0 |
+| A | Proximity | 8.0 | 5.0 |
+| A | Von Restorff | 6.0 | 7.0 |
+| A | Fitts | 6.0 | 4.0 |
+| B | Cognitive Load | 5.0 | 5.0 |
+| B | Hick | 5.0 | 6.0 |
+| B | Miller | 8.0 | 7.0 |
+| B | Serial Position | 7.0 | 7.0 |
+| B | Tesler | 5.0 | 7.0 |
+| C | Jakob | 7.0 | 6.0 |
+| C | Postel | 7.0 | 6.0 |
+| D | Doherty | 6.0 | 6.0 |
+| D | Goal-Gradient | 8.0 | 7.0 |
+| D | Zeigarnik | 5.5 | 5.0 |
+| D | Peak-End | 5.5 | no score |
+
+All four means fell. A and D tied at 5.8 on the displayed scale. Build plate shows “Ready to print” alongside a disabled amber slicer action and three unselected filament fields. “Save 3MF…” remains available in the captured state.
+
+The four scored views are idle. Supplemental captures show a real scale rebuild in progress and finishing in 0.8 s, the full-width checklist rows responding to clicks, and the finished checklist surviving a reopen. The visible checkbox mark sits within the larger row target. The captured “None chosen yet” slicer state shows the result in the test environment. The application implements slicer discovery. Live slicer handoff and screen-reader output remain unverified. These separate checks leave the panel's scores as submitted.
+
+Workspace build passed. The fuSHion and sf-core test suites passed 32 tests. Round 4 added no phase locks.
+
+## Round 5 · Stable workspace and build plate setup
+
+2026-11-30. Built from `c64654a` plus the shared working tree changes. Two independent high-effort DeepSeek V4.1 Flash grades via Ollama Cloud, using the same four idle scenes as Rounds 3 and 4. The start column holds the Round 4 means. Captures, methods and limits are in `../ux-captures/phase-abcd-r5/`.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 5.8 | 6.2 | 6.8 | 6.5 | Von Restorff 6.0. The amber checklist count competes with Save print kit on Instructions. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 6.0 | 6.6 | 6.6 | 6.6 | Cognitive Load 5.0. Three rows repeat “Model color (no spool)” and rely on the user knowing what a spool is. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 6.4 | 6.7 | 6.2 | 6.5 | Postel 6.0. One judge read the Build plate import instruction as a restriction on editing scale inside fuSHion. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 5.8 | 5.8 | 6.0 | 5.9 | Peak-End 5.8. The captured idle Instructions screen shows zero of five done. The judges saw no save confirmation or completed checklist. |
+
+| Phase | Law | Judge 1 | Judge 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 5.5 | 7.0 |
+| A | Proximity | 6.5 | 6.0 |
+| A | Von Restorff | 6.0 | 6.0 |
+| A | Fitts | 6.5 | 7.0 |
+| B | Cognitive Load | 5.0 | 5.0 |
+| B | Hick | 7.0 | 7.0 |
+| B | Miller | 7.0 | 6.0 |
+| B | Serial Position | 7.0 | 8.0 |
+| B | Tesler | 7.0 | 7.0 |
+| C | Jakob | 7.0 | 7.0 |
+| C | Postel | 6.0 | 6.0 |
+| D | Doherty | no score | no score |
+| D | Goal-Gradient | 7.0 | 5.0 |
+| D | Zeigarnik | 6.0 | 6.0 |
+| D | Peak-End | 5.5 | 6.0 |
+
+All four means rose from Round 4. All four remain below Round 3. Phase D is lowest at 5.9. Both judges scored responsiveness as unobserved because the comparable screens are idle.
+
+Capture review clarified several observations. The workspace header shows Leaf Sprout R05 across all four tabs. The resting ready chip is green. “Import at 100%” refers to the export already containing the chosen scale. The label still caused one judge to confuse the slicer's import scale with the app's scale field. Scores are preserved as submitted.
+
+The sidebar divider aligns across tabs. The Build plate uses model colors by default, lets the user pick an optional filament for each color, and offers Save 3MF when no slicer is configured. Separate captures show a filament selection recoloring the model, a scale rebuild, and the completed checklist surviving reopening. A stand-in executable verified the configured-slicer button state. The native save dialog could not be exercised under the capture environment, so save confirmation and real slicer launch remain unverified.
+
+The fuSHion build passed. The fuSHion and sf-core test suites passed 32 tests. Round 5 added no phase locks.
+
+## Round 6 · OrcaSlicer references and completion feedback
+
+2026-11-30. Two independent high-effort DeepSeek V4.1 Flash grades via Ollama Cloud. The four idle scenes were pixel-identical to a fresh capture from the final binary. Start values are the Round 5 means.
+
+| Phase | Laws | Start | Judge 1 | Judge 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 6.5 | 7.1 | 7.0 | 7.0 | Fitts 6.8: (instructions) The tick action is a small square at the row's left plus a tiny 'Tick' word at the far right, roughly 700 px apart, while the whole row is the real target. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 6.6 | 7.3 | 7.2 | 7.2 | Cognitive Load 6.0: (design) The same progress is encoded three times as five unlabeled dots, 'Assembly 0/5' and 'Print files ready', so the user has to work out which one is real. |
+| C, familiar patterns and forgiving input | Jakob, Postel | 6.5 | 6.9 | 6.5 | 6.7 | Jakob 6.8: (design) This is custom app navigation drawn as two rounded buttons with the active one highlighted like a control, so it matches no familiar tab, menu or file-library pattern. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 5.9 | 7.3 | 6.9 | 7.1 | Peak-End 6.0: (instructions) Nothing says what happens once the fifth tick is set, so the batch has no stated result and the finish is left to be inferred. |
+
+| Phase | Law | Judge 1 | Judge 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 7.0 | 7.0 |
+| A | Proximity | 7.5 | 7.0 |
+| A | Von Restorff | 7.0 | 8.0 |
+| A | Fitts | 7.5 | 6.0 |
+| B | Cognitive Load | no score | 6.0 |
+| B | Hick | 7.5 | 7.5 |
+| B | Miller | 7.5 | 7.5 |
+| B | Serial Position | no score | 8.0 |
+| B | Tesler | 8.5 | 8.0 |
+| C | Jakob | 7.0 | 6.5 |
+| C | Postel | no score | no score |
+| D | Doherty | no score | no score |
+| D | Goal-Gradient | 8.0 | 7.0 |
+| D | Zeigarnik | 7.5 | 7.0 |
+| D | Peak-End | no score | 6.0 |
+
+Every phase gained ground over Round 5. Progress and completion gained the most, from 5.9 to 7.1. Familiar patterns is now the lowest phase at 6.7. Both judges marked responsiveness and forgiving input as unobserved on the idle screenshots. The checklist completion depends on clicking the stages. The separate completion captures show the result and persistence.
+
+Native save and import into actual OrcaSlicer were exercised in a scratch profile. OrcaSlicer flagged a floating leaf region in Preview and prime tower proximity on the multicolor handoff. The panel scores assess the app workflow. The warnings are about print setup and geometry.
+
+[OrcaSlicer reference captures](../../ux-captures/orcaslicer-reference/README.md) · [Round 6 verification](../../ux-captures/phase-abcd-r6/README.md)

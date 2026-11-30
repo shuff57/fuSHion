@@ -13,6 +13,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 pub enum Backend {
     Api,
     ClaudeCode,
+    /// The Codex CLI (GPT Sol by default).
+    Codex,
 }
 
 impl Backend {
@@ -20,6 +22,7 @@ impl Backend {
         match self {
             Backend::Api => "Claude API (your key)",
             Backend::ClaudeCode => "Claude Code (your subscription)",
+            Backend::Codex => "Codex: GPT Sol (your ChatGPT subscription)",
         }
     }
 }
@@ -28,8 +31,12 @@ pub enum Msg {
     Event(Event),
     /// The turn finished: Claude's final text, or an error.
     Finished(Result<String, String>),
+    Brickified(PathBuf, Result<(), String>),
+    LeafSproutKitBuilt(Result<crate::leaf_sprout::PrintKit, String>),
     /// `claude_code::available()` result.
     ClaudeCodeAvailable(bool),
+    /// `codex::available()` result.
+    CodexAvailable(bool),
 }
 
 pub struct TurnRequest {
@@ -38,6 +45,7 @@ pub struct TurnRequest {
     pub prompt: String,
     /// Start a fresh conversation (the Design button).
     pub fresh: bool,
+    pub preview_only: bool,
     pub effort: String,
     pub resources: Resources,
 }
@@ -89,6 +97,26 @@ impl Worker {
         std::thread::spawn(move || {
             let ok = claude_code::available();
             let _ = tx.send(Msg::ClaudeCodeAvailable(ok));
+            let _ = tx.send(Msg::CodexAvailable(sf_agent::codex::available()));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn brickify(&self, dir: PathBuf, resources: Resources, ctx: egui::Context) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = resources.open(&dir).and_then(|mut s| s.brickify_preview().map(|_| ()))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Brickified(dir, result));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn build_leaf_sprout_kit(&self, percent: u16, ctx: egui::Context) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = crate::leaf_sprout::build_print_kit(percent).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::LeafSproutKitBuilt(result));
             ctx.request_repaint();
         });
     }
@@ -109,6 +137,7 @@ fn run(req: TurnRequest, tx: &Sender<Msg>, ctx: &egui::Context) -> anyhow::Resul
         Backend::Api => {
             let mut cfg = ClaudeConfig::from_env()?;
             cfg.effort = req.effort;
+            cfg.preview_only = req.preview_only;
             let mut convo = Conversation::load(&session);
             if req.fresh {
                 convo.clear()?;
@@ -124,7 +153,14 @@ fn run(req: TurnRequest, tx: &Sender<Msg>, ctx: &egui::Context) -> anyhow::Resul
                 claude_code::reset(&session);
             }
             let exe = std::env::current_exe()?;
-            claude_code::run_turn(&session, &exe, &req.prompt)
+            claude_code::run_turn(&session, &exe, &req.prompt, req.preview_only)
+        }
+        Backend::Codex => {
+            if req.fresh {
+                sf_agent::codex::reset(&session);
+            }
+            let exe = std::env::current_exe()?;
+            sf_agent::codex::run_turn(&session, &exe, &req.prompt, req.preview_only)
         }
     }
 }

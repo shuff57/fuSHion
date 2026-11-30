@@ -48,6 +48,8 @@ pub struct PrintPacked {
     pub anchored: usize,
     pub compiled: Option<Compiled>,
     pub warnings: Vec<String>,
+    /// Print sources of face plates, by their mesh key (their meshes are in `meshes`).
+    pub sources: BTreeMap<String, sf_core::DetailSource>,
 }
 
 /// Parts of one layer, as their columns.
@@ -225,8 +227,10 @@ impl<'a> Body<'a> {
             }
         }
         let r = RIM_BAND;
+        let mounts = self.face_columns(y, cells);
         cells.retain(|&(x, z), _| {
-            !(-r..=r).any(|dx: i32| (-r..=r).any(|dz: i32| dx.abs() + dz.abs() <= r && rim.contains(&(x + dx, z + dz))))
+            mounts.contains(&(x, z))
+                || !(-r..=r).any(|dx: i32| (-r..=r).any(|dz: i32| dx.abs() + dz.abs() <= r && rim.contains(&(x + dx, z + dz))))
         });
         // Settle: every plate cell needs a plate of its colour beside it in its layer (the
         // band reaches across gaps, so a column it takes can end up alone), and every brick
@@ -261,6 +265,34 @@ impl<'a> Body<'a> {
                 cells.remove(&c);
             }
         }
+    }
+
+    /// The brick columns of the course at `y` that face plates may hang on: under each
+    /// plate's box (its columns, and courses its rows reach), the frontmost brick column of
+    /// each grid column. They stay bricks even near a curved rim, so a side stud has a
+    /// 3-plate wall to stand on.
+    fn face_columns(&self, y: i32, cells: &HashMap<(i32, i32), ColorId>) -> HashSet<(i32, i32)> {
+        let mut out = HashSet::new();
+        for f in &self.c.faces {
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in &f.outline {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            // The course's side stud sits 4 mm under its top: it must be inside the box.
+            let stud = 3.2 * f64::from(y + 3) - sf_core::face::SIDE_STUD_BELOW_TOP;
+            if stud < lo[1] || stud > hi[1] {
+                continue;
+            }
+            for x in (lo[0] / 8.0).floor() as i32..(hi[0] / 8.0).ceil() as i32 {
+                if let Some(z) = cells.keys().filter(|c| c.0 == x).map(|c| c.1).min() {
+                    out.insert((x, z));
+                }
+            }
+        }
+        out
     }
 
     fn plate_layer(&mut self, y: i32, horizontal: bool) {
@@ -494,6 +526,8 @@ fn to_placement(p: &Part) -> Placement {
     let mut cells: Vec<(u8, u8)> = p.cols.iter().map(|&(x, z)| ((x - x0) as u8, (z - z0) as u8)).collect();
     cells.sort_unstable();
     let def = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: String::new(),
         kind: CustomKind::Brick,
         colors: Default::default(),
@@ -819,7 +853,8 @@ fn curve_bricks(ps: &mut [Placement], meshes: &BTreeMap<String, DetailMesh>, sur
     stats
 }
 
-/// Gives every printed brick an id per distinct geometry (columns, plates, units),
+/// Gives every printed brick an id per distinct geometry (columns, plates, units, sockets,
+/// trim and side studs),
 /// "B001", "B002", … bottom-up.
 pub fn assign_ids(placements: &mut [Placement]) {
     let mut order: Vec<usize> = (0..placements.len()).filter(|&i| is_brick(&placements[i])).collect();
@@ -827,7 +862,7 @@ pub fn assign_ids(placements: &mut [Placement]) {
         let o = placements[i].origin;
         (o.y, o.z, o.x)
     });
-    type Key = (Vec<(u8, u8)>, u8, Vec<Vec<(u8, u8)>>, Vec<(u8, u8)>, String);
+    type Key = (Vec<(u8, u8)>, u8, Vec<Vec<(u8, u8)>>, Vec<(u8, u8)>, String, String);
     let mut ids: HashMap<Key, String> = HashMap::new();
     for i in order {
         let def = placements[i].custom.as_ref().expect("a printed brick");
@@ -836,7 +871,10 @@ pub fn assign_ids(placements: &mut [Placement]) {
         let trim = def.trim.as_ref().map(|t| serde_json::to_string(t).unwrap_or_default()).unwrap_or_default();
         let mut sockets = def.sockets.clone();
         sockets.sort_unstable();
-        let key = (def.cells.clone(), def.plates, units, sockets, trim);
+        let mut side = def.side_studs.clone();
+        side.sort_by(|a, b| (a.cell, a.face).cmp(&(b.cell, b.face)).then(a.below_top_mm.total_cmp(&b.below_top_mm)));
+        let side = serde_json::to_string(&side).unwrap_or_default();
+        let key = (def.cells.clone(), def.plates, units, sockets, trim, side);
         let n = ids.len() + 1;
         let id = ids.entry(key).or_insert_with(|| format!("B{n:03}")).clone();
         placements[i].custom.as_mut().expect("a printed brick").id = id.clone();
@@ -902,7 +940,7 @@ pub fn unsupported_details(placements: &[Placement]) -> Vec<String> {
     }
     placements
         .iter()
-        .filter(|p| is_detail(p) && p.origin.y > 0)
+        .filter(|p| is_detail(p) && p.origin.y > 0 && !p.is_face_plate())
         .filter(|p| !p.bottom_sockets().iter().any(|&(x, z)| studs.contains(&(x, p.origin.y, z))))
         .map(|p| format!("{} at ({}, {}, {})", p.name(), p.origin.x, p.origin.y, p.origin.z))
         .collect()
@@ -949,7 +987,9 @@ fn grow_to_shape(c: &Compiled, min_samples: u32) -> Option<Compiled> {
         return None;
     }
     grid.mark_interior();
-    Some(Compiled { grid, ..c.clone() })
+    let mut grown = c.clone();
+    grown.grid = grid;
+    Some(grown)
 }
 
 /// Un-grows cells that pack into pieces no stud can hold: after packing `grown`, every grown
@@ -1082,7 +1122,10 @@ pub fn pack_print(
     let mut anchored = 0;
     let meshes = details::design_meshes(designs);
     let curves = curves && !c.surface.is_empty();
-    let mut owned: Option<Compiled> = if curves { grow_to_shape(c, GROW_SAMPLES).map(|g| keep_holdable(c, g)) } else { None };
+    // Face plates need a flat wall of bricks behind them.
+    let flat = crate::faces::flatten_behind(c);
+    let c = flat.as_ref().unwrap_or(c);
+    let mut owned: Option<Compiled> = if curves { grow_to_shape(c, GROW_SAMPLES).map(|g| keep_holdable(c, g)) } else { flat.clone() };
     let mut rescued = 0;
     for attempt in 0..5 {
         let cc = owned.as_ref().unwrap_or(c);
@@ -1098,6 +1141,11 @@ pub fn pack_print(
                 Err(e) => hub_warning = Some(e),
             }
         }
+        // Face plates hang on side studs on the body's front (see `crate::faces`).
+        let mounted = crate::faces::mount_faces(&cc.faces, &mut ps, &meshes);
+        ps.extend(mounted.placements);
+        let mut meshes = meshes.clone();
+        meshes.extend(mounted.meshes.iter().map(|(k, m)| (k.clone(), m.clone())));
         assign_studs(&mut ps, &meshes, !curves);
         let small: Vec<Vec<usize>> = if repair {
             small_floating(&ps, ANCHOR_MAX).into_iter().filter(|g| !g.iter().any(|&i| is_detail(&ps[i]))).collect()
@@ -1132,14 +1180,30 @@ pub fn pack_print(
             assign_studs(&mut ps, &meshes, !curves);
         }
         let curve_stats = curves.then(|| curve_bricks(&mut ps, &meshes, &cc.surface));
+        // A brick holding a face plate follows the curve too, keeping a flat patch under
+        // each side stud.
+        for p in ps.iter_mut() {
+            if let Some(d) = p.custom.as_mut()
+                && !d.side_studs.is_empty()
+                && matches!(d.kind, CustomKind::Brick)
+            {
+                let boxes = crate::curves::side_stud_boxes(d);
+                if let Some(t) = d.trim.as_mut() {
+                    t.protect.extend(boxes);
+                }
+            }
+        }
         assign_ids(&mut ps);
         let mut curve_stats = curve_stats;
         let trim_meshes = match curve_stats.as_mut() {
             Some(q) => mesh_trims(&mut ps, q),
             None => BTreeMap::new(),
         };
+        let mut trim_meshes = trim_meshes;
+        trim_meshes.extend(mounted.meshes);
         let mut warnings = placed.warnings;
         warnings.extend(hub_warning);
+        warnings.extend(mounted.warnings);
         if rescued > 0 {
             warnings.push(format!(
                 "re-shaped {rescued} small piece(s) no stud could hold: each joined the part beside it (filled out to its height, in its colour) or grew a second stud's width"
@@ -1150,7 +1214,16 @@ pub fn pack_print(
                 "detail {d} has no stud under its base and will fall off: give it a base at least two studs long along a row of the part below"
             ));
         }
-        return Ok(PrintPacked { placements: ps, meshes: trim_meshes, dropped, anchored, compiled: owned, warnings, curve_stats });
+        return Ok(PrintPacked {
+            placements: ps,
+            meshes: trim_meshes,
+            dropped,
+            anchored,
+            compiled: owned,
+            warnings,
+            curve_stats,
+            sources: mounted.sources,
+        });
     }
     unreachable!("the last attempt always returns")
 }
@@ -1164,7 +1237,7 @@ mod tests {
 
     fn compiled(json: &str, res: u32) -> Compiled {
         let s = Spec::from_json(json).unwrap();
-        compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None }).unwrap()
+        compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None, fill: None }).unwrap()
     }
 
     /// Every invariant print packing promises.
@@ -1193,7 +1266,9 @@ mod tests {
             assert!(fx <= MAX_SIDE && fz <= MAX_SIDE && d.cells.len() <= MAX_CELLS, "{what}: {} too big", d.id);
             assert!(pl.height() <= MAX_PLATES);
             for u in &d.units {
-                assert!(u.len() == 2 || u.len() == 3, "{what}: unit of {}", u.len());
+                // Round (X2) studs may stand alone; fused ones come in pairs and triples.
+                let lone = sf_core::print::ROUND_STUDS && u.len() == 1;
+                assert!(lone || u.len() == 2 || u.len() == 3, "{what}: unit of {}", u.len());
                 let along_x = u.windows(2).all(|w| w[1] == (w[0].0 + 1, w[0].1));
                 let along_z = u.windows(2).all(|w| w[1] == (w[0].0, w[0].1 + 1));
                 assert!(along_x || along_z, "{what}: unit {u:?} not a row");
@@ -1235,7 +1310,7 @@ mod tests {
             let json = format!(r#"{{"shapes":[{}]}}"#, shapes.join(","));
             let Ok(spec) = Spec::from_json(&json) else { continue };
             let res = 8 + (case % 4) as u32 * 6;
-            let Ok(c) = compile(&spec, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None }) else { continue };
+            let Ok(c) = compile(&spec, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None, fill: None }) else { continue };
             let p = pack_print(&c, &[], &BTreeMap::new(), true, false).unwrap();
             check(&c, &p, &format!("case {case}\n{json}"));
         }
@@ -1264,8 +1339,8 @@ mod tests {
 
     #[test]
     fn a_thin_pole_becomes_one_tall_part() {
-        // A 1 × 2 pole on a 4 × 4 slab: one tall part standing on a fused pair. (A 1 × 1 pole
-        // can't be held at all: its stud would stand alone.)
+        // A 1 × 2 pole on a 4 × 4 slab: one tall part standing on the studs under it. (With
+        // fused studs a 1 × 1 pole couldn't be held: its stud would stand alone.)
         let c = compiled(
             r#"{"shapes":[{"shape":"box","center":[0,0.4,0],"size":[4,0.8,4],"color":"Green"},
             {"shape":"box","center":[0,2,0.5],"size":[2,2.4,1],"color":"Brown"}]}"#,

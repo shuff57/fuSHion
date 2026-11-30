@@ -9,3 +9,5 @@ rust-version.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Polygon booleans for face plates that meet (already built for SolidCraft).
+cavalier_contours = { version = "0.9.0", default-features = false }

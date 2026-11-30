@@ -2280,8 +2280,11 @@ dependencies = [
  "sf-ldraw",
  "sf-render",
  "sf-spec",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "wgpu",
+ "zip",
 ]
 
 [[package]]
@@ -5417,6 +5420,7 @@ dependencies = [
  "base64 0.23.1",
  "dirs",
  "image",
+ "png",
  "reqwest",
  "serde",
  "serde_json",
@@ -5449,6 +5453,7 @@ dependencies = [
 name = "sf-core"
 version = "0.1.0"
 dependencies = [
+ "cavalier_contours",
  "serde",
  "serde_json",
 ]
@@ -5496,6 +5501,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "serde_json",
  "sf-core",
  "zip",
 ]

@@ -5,10 +5,12 @@
 //! [SolidCraft](https://github.com/tangency-labs/solidcraft) B-rep engine, in process, by
 //! sending it the same JSON command batches its MCP server accepts.
 //!
-//! * [`StudProfile`]: the connector dimensions. fuSHion builds [`StudProfile::fused`]: Slant
-//!   3D's "v2" stud reshaped to fit standard bricks, every stud fused into a pair or a triple
-//!   with leaf-spring fins, and 0.4 mm rounded vertical edges. [`StudProfile::standard_fdm`]
-//!   (Slant 3D's plain FDM brick) stays as the model of a standard brick for fit checks.
+//! * [`StudProfile`]: the connector dimensions. fuSHion builds [`StudProfile::split_fit`],
+//!   the fits confirmed by test prints: X2 flared split studs on top, L2 split tubes with a
+//!   cone at the root underneath, and E3 lined walls where a stud has no tube beside it (see
+//!   [`split`]). [`StudProfile::fused`] (Slant 3D's "v2" stud reshaped into fused pairs and
+//!   triples) is still available; [`StudProfile::standard_fdm`] (Slant 3D's plain FDM brick)
+//!   stays as the model of a standard brick for fit checks.
 //! * [`CustomShape`]: a brick or plate, a 45° slope, a curved slope or any footprint of cells.
 //!   [`CustomShape::Printed`] is a body part designed for one spot in a model: any footprint,
 //!   fused studs only in the units the packer chose, its id engraved underneath.
@@ -41,8 +43,10 @@ mod plan;
 mod profile;
 mod run;
 mod shape;
+pub mod side;
 mod slant;
 mod socket;
+pub mod split;
 pub mod stem;
 pub mod trim;
 
@@ -66,7 +70,9 @@ pub use profile::{
 };
 pub use run::{MAX_COMMANDS, build, build_from_commands, build_plan};
 pub use shape::CustomShape;
+pub use side::{face_plate, side_stud_volume};
 pub use slant::SlantDims;
+pub use split::SplitSpec;
 pub use socket::{Contact, E_PLA_MPA, SocketFit, SocketSpec, TDims, socket_fit, t_dims};
 pub use stem::{
     BAR_MOUNT_DEPTH, StemFit, build_hub, build_stem, hub_detail, stem_fit, stem_style,

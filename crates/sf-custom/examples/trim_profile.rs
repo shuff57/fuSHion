@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|&(a, b)| (i32::from(a), i32::from(b)))
                     .collect(),
             ),
+            side_studs: Vec::new(),
         };
         let t = Instant::now();
         let r = build_trimmed(&shape, &StudProfile::fused());

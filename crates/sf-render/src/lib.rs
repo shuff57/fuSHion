@@ -93,6 +93,8 @@ struct Camera {
     /// Screen offset added after the linear part.
     off: [f32; 2],
     light: [f32; 3],
+    /// Unlit: every face shows its colour as is (for measuring colours).
+    flat: bool,
 }
 
 impl Camera {
@@ -113,7 +115,7 @@ impl Camera {
         let scale = s * 0.88 / extent;
         let off = [s * 0.5 - (a0 + a1) * 0.5 * scale, s * 0.5 + (b0 + b1) * 0.5 * scale];
         let light = norm(add(add(mul(r, -0.35), mul(u, 0.55)), mul(d, -0.75)));
-        Self { r, u, d, scale, off, light }
+        Self { r, u, d, scale, off, light, flat: false }
     }
 
     /// Linear part of the projection (no screen offset).
@@ -131,6 +133,9 @@ impl Camera {
     /// Lambert + ambient for a (double-sided) face normal.
     #[inline]
     fn shade(&self, n: [f32; 3]) -> f32 {
+        if self.flat {
+            return 1.0;
+        }
         let n = if dot(n, self.d) > 0.0 { mul(n, -1.0) } else { n };
         // Camera-facing faces land near 0.93 so colours stay recognisable.
         (0.55 + 0.5 * dot(n, self.light).max(0.0)).min(1.0)
@@ -225,12 +230,24 @@ impl<'a> Colors<'a> {
 /// Placements whose part has no mesh are skipped (with a warning once per
 /// part id).
 pub fn render_view(model: &Model, palette: &Palette, meshes: &MeshLibrary, view: View, opts: &RenderOptions) -> RgbaImage {
+    render_view_lit(model, palette, meshes, view, opts, false)
+}
+
+/// Like [`render_view`] but unlit and without outlines: each part shows its palette colour
+/// exactly, so colours can be measured against a picture.
+pub fn render_view_flat(model: &Model, palette: &Palette, meshes: &MeshLibrary, view: View, size: u32) -> RgbaImage {
+    let opts = RenderOptions { view_size: size, edges: false, background: [236, 238, 241] };
+    render_view_lit(model, palette, meshes, view, &opts, true)
+}
+
+fn render_view_lit(model: &Model, palette: &Palette, meshes: &MeshLibrary, view: View, opts: &RenderOptions, flat: bool) -> RgbaImage {
     let size = opts.view_size.max(8);
     let mut target = Target::new(size as usize, size as usize, opts.background);
     // Stems, and the heads and leaves on them, reach well above the bricks.
     let stems = model_stem_items(model, palette, meshes);
     if let Some((lo, hi)) = union_bounds(model_bounds(model), items_bounds(&stems)) {
-        let cam = Camera::fit(view, lo, hi, size);
+        let mut cam = Camera::fit(view, lo, hi, size);
+        cam.flat = flat;
         draw_model(&mut target, &cam, model, palette, meshes, opts.edges, &stems);
     }
     to_image(&target)
@@ -401,6 +418,54 @@ pub fn render_sheet(model: &Model, palette: &Palette, meshes: &MeshLibrary, view
             .collect()
     });
     compose_sheet(&imgs, views, opts)
+}
+
+/// Render an unpartitioned sculpture in LDraw coordinates. Each triangle has one
+/// material, with interpolated lighting from the continuous surface normals.
+pub fn render_surface_sheet(
+    mesh: &sf_core::DetailMesh,
+    normals: &[[f32; 3]],
+    colors: &[ColorId],
+    palette: &Palette,
+    views: &[View],
+    opts: &RenderOptions,
+) -> RgbaImage {
+    let size = opts.view_size.max(8);
+    let fallback = [170, 175, 183];
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in &mesh.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    let images = std::thread::scope(|scope| {
+        let handles: Vec<_> = views.iter().map(|&view| scope.spawn(move || {
+            let mut target = Target::new(size as usize, size as usize, opts.background);
+            if !mesh.positions.is_empty() {
+                let cam = Camera::fit(view, lo, hi, size);
+                let screen: Vec<_> = mesh.positions.iter().map(|&v| cam.project(v)).collect();
+                let shades: Vec<_> = normals.iter().map(|&n| cam.shade(n)).collect();
+                let mut palette = Colors::new(palette);
+                for (face, &color) in mesh.indices.as_chunks::<3>().0.iter().zip(colors) {
+                    let [a, b, c] = face.map(|i| i as usize);
+                    let rgb = palette.get(color, fallback);
+                    let lit = [a, b, c].map(|i| rgb.map(|v| f32::from(v) * shades[i]));
+                    target.tri_smooth(screen[a], screen[b], screen[c], lit);
+                }
+            }
+            to_image(&target)
+        })).collect();
+        handles.into_iter().map(|h| h.join().expect("surface renderer")).collect::<Vec<_>>()
+    });
+    compose_sheet(&images, views, opts)
+}
+
+/// Render an image relief before it is packed into bricks.
+pub fn render_grid_sheet(grid: &VoxelGrid, palette: &Palette, views: &[View], opts: &RenderOptions) -> RgbaImage {
+    let images: Vec<_> = views.iter().map(|&view| render_grid(grid, palette, view, opts)).collect();
+    compose_sheet(&images, views, opts)
 }
 
 fn compose_sheet(imgs: &[RgbaImage], views: &[View], opts: &RenderOptions) -> RgbaImage {
@@ -778,6 +843,9 @@ fn attach_items(att: &StemAttach, frame: &KitPose, model: &Model, palette: &Pale
     let pose = pose_then(frame, &att.pose);
     if let Some(kit) = model.kits.get(&att.design) {
         for part in &kit.parts {
+            if att.bar.is_some() && part.has_socket_base() {
+                continue;
+            }
             let (_, mesh) = meshes.detail(&part.mesh);
             let code = kit.role_color(&part.role, att.color, &att.colors, |n| palette.resolve(n));
             let rgb = palette.rgb(code);

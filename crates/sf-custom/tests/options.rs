@@ -185,10 +185,10 @@ fn fused_2x4_with_both_options() {
         &d,
         8.0 * fused_rib(8.2) + rounding(4.0, 0.0, 9.6),
     );
-    // The default fused profile is this one with r 0.4 rounds.
+    // The fused profile is this one with r 0.4 rounds (the default is now split-fit).
     let f = StudProfile::fused();
     assert_eq!(f.edge_radius, 0.4);
-    assert_eq!(StudProfile::default(), f);
+    assert_eq!(StudProfile::default(), StudProfile::split_fit());
     let r = vol("fused", &s, &f);
     let sliver = (1.0 - PI / 4.0) * 0.16;
     let round4 = -4.0 * sliver * 9.6 + 4.0 * (2.0 - PI / 2.0) * 0.4 * C * C / 2.0

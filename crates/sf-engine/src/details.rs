@@ -225,6 +225,12 @@ pub fn place_details(
                 u.design, u.at[0], u.at[1], u.at[2]
             ));
         }
+        if (u.at[1] - y as f32).abs() > 3.0 {
+            warnings.push(format!(
+                "Misplaced detail `{}`: requested mounting height {:.1} mm, landed at {:.1} mm. Check its support in the final assembly.",
+                u.design, u.at[1] * 3.2, y as f32 * 3.2,
+            ));
+        }
         for c in cells {
             taken.insert(c, format!("detail `{}` ({id})", u.design));
             columns.entry((c.x, c.z)).or_default().push(c.y);

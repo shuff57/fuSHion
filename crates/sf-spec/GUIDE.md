@@ -26,6 +26,7 @@ with the source image. You never place individual bricks.
   "shapes": [ ... ],            // sculpture and scene
   "relief": { ... },            // relief only
   "base": { "color": "Dark Bluish Gray", "margin": 1, "plates": 1 },  // optional baseplate
+  "faces": [ ... ],             // face plates on the front (see "Face plates")
   "notes": "free text you want to keep between rounds"
 }
 ```
@@ -61,6 +62,13 @@ Brown, Lime, Medium Lime, Bright Green, Green, Dark Green, Olive Green,
 Sand Green, Dark Turquoise, Medium Azure, Dark Azure, Medium Blue, Blue,
 Dark Blue, Bright Light Blue, Sand Blue, Lavender, Medium Lavender,
 Dark Purple, Magenta, Dark Pink, Bright Pink, Sand Red.
+
+Printed builds also get **the picture's own colours**, named like `Picture 1 (6B7F3A)`: the
+few dominant colours of this picture that the list above lacks (a muted olive, a greyish
+tan), which the filament suggestions match to real spools. Use them for large areas, they
+match the picture much better than the nearest LEGO colour. The list for this picture is
+added at the end of this guide; `colour_of`, `colour_at`, `nearest_colour` and `bands(part,
+"picture")` return them too, and a `#RRGGBB` snaps to them as well.
 
 ## Relief mode
 A picture built lying flat, studs up. The top row of the picture is the far
@@ -148,6 +156,48 @@ the design's roles.
   it clears it. Its base must cover at
   least two studs in a row, since a fused stud can't stand alone. The report warns when
   a detail is skipped, or has no stud under its base and would fall off.
+
+## Face plates: faces, masks, leaf faces, emblems
+A face drawn on flat art (a mask, leaf-shaped eyes, a cheek, a badge, an emblem) is not
+painted into bricks: it becomes a **face plate**, a flat printed plate (about 4 mm thick,
+its front softly pillowed) that plugs onto **side studs** on the front of the printed
+body, like the leaf mask of a hand-made "Leaf Sprout" figure. Draw each plate's outline on
+the body's front plane; the engine finds side studs behind it and adds them to the bricks.
+```json
+"faces": [
+  {"name": "leaf_upper_left", "color": "Green", "layer": 1,
+   "outline": [[-0.4,13.2],[-1.6,15.6],[-4.2,16.0],[-5.8,14.2],[-5.2,11.6],[-2.6,10.8]],
+   "lines": [{"points": [[-4.6,13.4],[-3.4,12.8],[-2.0,13.2]], "width_mm": 1.0},
+             {"points": [[-0.8,12.0],[-3.0,13.6],[-5.0,14.8]], "width_mm": 0.6, "depth_mm": 0.4}],
+   "dots": [{"at": [-4.4,15.0], "diameter_mm": 1.6, "raised": true}]},
+  {"name": "nose", "color": "Bright Light Yellow", "outline": [[-0.6,12.0],[0.6,12.0],[0.6,13.2],[-0.6,13.2]]}
+]
+```
+- `outline`: a closed polygon of `[x, y]` points on the front plane, in the shapes' units
+  (`x` across, the viewer's right; `y` up). Draw it the size and place it has in the
+  picture. Use 8–30 points for round shapes; it must not cross itself.
+- `layer`: `0` (default) lies on the body. `1` lies **over** layer-0 plates: it stands
+  forward by their thickness on bosses, so it may overlap them (upper leaves over lower
+  ones). Plates in the same layer must not overlap.
+- `lines`: grooves engraved in the front: veins, closed-eye arcs, a mouth, brows.
+  Polylines in the same units; `width_mm` (default 0.8) and `depth_mm` (default 0.6).
+  Points off the plate are left out.
+- `dots`: `at`, `diameter_mm` (default 1.6), `raised` (default false: a sunk dot).
+- `thickness_mm`: 3.6–10 (default 4). `color`: default `default_color`.
+  `facing`: only `"front"` for now.
+- A plate needs a side stud behind it: a socket (6.9 mm across, plus a 1 mm rim) must fit
+  inside its outline over the body's front, at a stud's centre 4 mm under the top of a
+  course. Plates under about 8 mm across can't hold one; a small round plate (a nose, a
+  button, about 9–10 mm across) is moved up to 6 mm onto the nearest stud. A plate bigger
+  than 64 mm on a side is refused. Each plate's back sits on the frontmost part of the body
+  behind it (the engine fills a round front out flat behind the plate), so a body whose
+  front is already **flat** where plates go looks best from the side.
+- The report says how many plates were hung on how many side studs, and why any plate
+  was left off. Plates print face up and go on in the last step.
+- **Character figures from flat art** (a cartoon sprite, a mascot) should be shallow:
+  only about 2 studs (16 mm) deep, with a flat front for the face plates, rather than round;
+  the plates then stand a stud or more in front of that on their side studs (the Leaf Sprout
+  kit is 2 studs deep, which is why its side view reads right).
 
 ## Bouquets: stems, heads and leaves
 Flowers in a vase are built like LEGO's Botanical bouquets: every flower is a printed
@@ -244,12 +294,93 @@ its true shape, but its bricks are flagged as needing supports when printed. Whe
 have a choice, let shapes sit on their widest part (a dome rather than a ball, a head
 resting on the body rather than hanging off it).
 
+## Designing in Blender (figures, mascots, characters from flat art)
+For a character or figure, design it as a short Python script with the `design_in_blender`
+tool instead of writing the spec by hand. You draw the way a hand-made generator does:
+outlines traced from the picture, extruded into a shallow body, face plates over its front.
+Blender renders the design beside the picture, at the same scale and laid over it, and the
+script writes the spec for you. Then `brickify_preview` packs it into printable bricks:
+split-fit connectors everywhere, and bricks cut to your curved outlines.
+
+```python
+from fushion_design import *
+# Real size first: 165 mm from the feet to the highest point. Give the picture's pixel
+# rows of the top and of the feet, and its centre column, then trace in picture pixels.
+setup("Sprite", height_mm=165, top_px=12, bottom_px=520, centre_px=256, default_colour="Tan")
+torso = px_path((200, 230), [((260, 220), (320, 240), (318, 330)),   # cubic Beziers:
+                             ((316, 420), (290, 470), (256, 470)),   # (control, control, end)
+                             ((210, 470), (196, 420), (194, 330)),
+                             ((192, 280), (190, 240), (200, 230))])
+body("torso", torso, front=-14, back=14)                # mm; the front faces -y
+body("arm_l", px_path([(196, 300), (120, 260), (112, 270), (190, 340)]), front=-8, back=8)
+body("arm_r", mirror(px_path([(196, 300), (120, 260), (112, 270), (190, 340)])), front=-8, back=8)
+bands("torso", "picture", choices=["Tan", "Dark Tan"])  # stripes by 9.6 mm course, as the picture
+outline = px_path((256, 150), [...])
+leaf = plate("leaf_left", outline, colour_of(outline), layer=1)  # the picture's colour there
+groove(leaf, px_path((210, 140), [((220, 150), (240, 150), (250, 138))]), width=1.3)  # closed eye
+groove(leaf, px_path((250, 160), [((230, 150), (215, 140), (200, 130))]), width=0.6)  # vein
+plate("nose", circle(px(256, 165), 5.5), "Light Nougat", layer=2)
+```
+
+Kit (millimetres, `x` the viewer's right, `z` up from the ground, the front toward `-y`):
+- `setup(title, height_mm, top_px, bottom_px, centre_px, default_colour)`; `px(u, v)` maps a
+  picture pixel to mm; `px_path(start, [(c1, c2, end), ...])` traces cubic Beziers in pixels
+  (or `px_path([points])` a polygon); `bezier`, `circle(centre, r)`, `ellipse(centre, rx, rz,
+  turn_deg=)`, `mirror(points)` work in mm.
+- `body(name, outline, front, back, colour)`: the outline extruded from `y = front` to
+  `y = back`. Bricks fill it and are cut to its curves. `box`, `ellipsoid`, `cylinder`,
+  `cone`, `capsule` add round masses (centre `(x, y, z)`, size `(x, y, z)`); `op="subtract"`
+  carves.
+- `bands(part, colours, start_course=, end_course=)`: colours by course, cycling; or
+  `bands(part, "picture", choices=[...])`: each course the choice nearest the picture there
+  (the picture's stripes, behind face plates ignored); add `across=True` and each course also
+  changes along its width, a stud at a time, where the picture clearly does (a lighter
+  belly, darker sides). `paint(name, outline, colour)` recolours a patch.
+- `colour_of(outline)` / `colour_at(point)`: the palette colour nearest the picture inside an
+  outline or around a point (background and ink left out). Colour parts and plates with it
+  instead of guessing names.
+- `plate(name, outline, colour, layer=0, thickness=4)`: a face plate; `groove(plate, points,
+  width, depth)` engraves a line; `dot(plate, at, diameter, raised)`.
+
+How to design (this is how the hand-made reference kit was drawn in one go):
+1. **Fix the size and trace the silhouette before anything else.** Set `height_mm` to the
+   real figure (a desk figure is 120-180 mm). Mark the landmarks in pixels: the top and low
+   points of the crown or hair, the outer edges of the face, the arm tips, the waist, the
+   feet and the gap between them. Keep figures from flat art shallow: two studs, 16 mm, deep (`front=-8, back=8`).
+2. **Trace each body part's own outline** with Beziers: the head or crown with its real
+   sweep and points, the torso tapering to the waist, the arms at their real angle (raised
+   arms point up), the feet as separate short pieces. Never fall back to a box or a grid
+   where the picture has a curve; bricks follow your curves.
+3. **Draw a face or mask as one composition**, then split it into plates around a shared
+   hub: the bigger front pieces in a higher layer over the smaller ones behind (`layer=1`
+   over `layer=0`); neighbours in one layer may touch (they are trimmed apart at the seam).
+   Eyes, closed eyelids and mouths are their own `groove`s, wider (1.2-1.6 mm) than veins
+   or texture (0.5-0.8 mm), so the expression reads first.
+4. **Small details at the hub** (a nose, a button) go in `layer=2`, at least 9-10 mm across;
+   the plates under them are notched for their mount automatically.
+5. **Colour from the picture**: `colour_of` for every part and plate (check that a front
+   and a back piece of a face come out as distinct shades, and choose by hand where a tiny
+   feature like a nose samples badly); `bands(part, "picture", across=True)` for every
+   body (add `choices=[...]` to limit the colours); the picture shades its bodies side to side
+   as well as by course, and a flat colour per course loses that. Printed builds can use every colour listed above and
+   the picture's own `Picture N` colours; let `colour_of` choose, don't pull a bright LEGO
+   green or tan over a picture that is muted.
+6. **Check every run**: the user picks the figure's height (it replaces `setup`'s), and each
+   run reports `silhouette.match` (how much of the picture's subject and your front
+   coincide) with the `worst_bands` where the outlines part, plus a difference panel (red:
+   picture only, blue: design only). Fix the worst bands first (arms at the wrong angle, a
+   crown without its sweep, a torso that doesn't taper) and run again until the match is
+   at least 0.85. Then `brickify_preview` and read its report: every plate must be mounted
+   (a plate "left off" needs moving or enlarging).
+
 ## How to work
 1. Look at the image. Pick the mode. Note the 3–6 features that make the
    subject recognisable (silhouette, proportions, colour regions, eyes).
 2. Block the big masses first (body, head), then limbs, then paint details.
    Design printed details for features bricks can't make (flowers, petals, leaves,
-   eyes, beaks) and place them with `details`.
+   eyes, beaks) and place them with `details`. A face, mask, leaf faces or an emblem on
+   a figure's front go on as `faces` (face plates), with eyes, veins and mouths as their
+   `lines`, not as painted bricks.
 3. Build, then read the report and the rendered views next to the image.
    Check silhouette, proportions, key features and colour regions, in that
    order. Fix the spec, not individual bricks.

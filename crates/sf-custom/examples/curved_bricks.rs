@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             units,
             label: None,
             trim: Some(trim),
-            sockets: Some(cells),
+            sockets: Some(cells), side_studs: Vec::new(),
         };
         let t = std::time::Instant::now();
         let r = build_trimmed(&shape, &p)?;

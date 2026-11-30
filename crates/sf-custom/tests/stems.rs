@@ -78,6 +78,38 @@ fn stem_volume_matches_the_closed_form() {
 }
 
 #[test]
+fn long_branched_stem_exports_within_mesh_volume_tolerance() {
+    let mut d = stem("S15", 127.91, 0.0);
+    d.diameter = 3.5;
+    d.bars.clear();
+    d.tip_bar = 0.0;
+    d.tip = Some(StemTip::Blade { length: 39.0, width: 3.3 });
+    d.branches = [
+        (42.21, -54.4, 78.66, 10.0, 32.0, 3.0),
+        (55.00, 57.6, 84.42, -7.0, 35.0, 3.0),
+        (76.75, -43.2, 61.40, 5.0, 31.0, 2.8),
+        (90.82, 44.8, 47.97, -3.0, 29.0, 2.8),
+    ]
+    .into_iter()
+    .map(|(at, angle, length, bend, blade_length, width)| StemBranch {
+        at,
+        angle,
+        length,
+        bend,
+        diameter: None,
+        tip_bar: 0.0,
+        tip: Some(StemTip::Blade { length: blade_length, width }),
+    })
+    .collect();
+
+    let p = build_stem(&d).unwrap();
+    let mesh = analyze_stl(&p.stl).unwrap();
+    assert!(mesh.is_watertight());
+    assert!((mesh.volume_mm3 - p.volume_mm3).abs() / p.volume_mm3 <= 0.01);
+    assert!(!p.three_mf.is_empty());
+}
+
+#[test]
 fn bars_are_bar_d_and_the_rod_its_diameter() {
     let d = stem("S21", 90.0, 30.0);
     let p = build_stem(&d).unwrap();

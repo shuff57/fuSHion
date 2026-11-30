@@ -38,7 +38,7 @@ use std::f64::consts::PI;
 pub const KITS: &[(&str, &str)] = &[
     (
         "rose",
-        r#"{"size": 36 (head width in mm, also "diameter"; 64 mm is 8 studs across; 24-64), "petals": 4 (per ring, 3-5), "open": 0.4 (0-1), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, 4 outer + 4 middle petals, a curled bud; stem: plain Dark Green Ø5, 2 leaf places; colours: main (outer petals), inner (the inner cup, default Tan), centre (the bud, default White)"#,
+        r#"{"size": 36 (head width in mm, also "diameter"; 64 mm is 8 studs across; 24-64), "petals": 4 (per ring, 3-5), "open": 0.4 (0-1), "rounded": false (wide rounded petal shoulders), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, 4 outer + 4 middle petals, a curled bud; stem: plain Dark Green Ø5, 2 leaf places; colours: main (outer petals), inner (the inner cup, default Tan), centre (the bud, default White)"#,
     ),
     (
         "daisy",
@@ -46,7 +46,7 @@ pub const KITS: &[(&str, &str)] = &[
     ),
     (
         "aster",
-        r#"{"size": 34 (head width in mm, also "diameter"; 64 mm is 8 studs across; 26-64), "fans": 4 (per ring, 3-4), "per_fan": 4 (2-5), "cup": 25 (inner ring, 0-60), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, two rings of petal fans, a domed centre; stem: plain Dark Green Ø5, 1 leaf; colours: main (both rings of fans), centre (default Yellow)"#,
+        r#"{"size": 34 (head width in mm, also "diameter"; 64 mm is 8 studs across; 26-64), "fans": 4 (per ring, 3-4), "per_fan": 4 (2-5), "cup": 25 (inner ring, 0-60), "tufted": false (a domed flower with a floret tuft), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, two rings of petal fans, a domed centre; stem: plain Dark Green Ø5, 1 leaf; colours: main (both rings of fans), centre (default Yellow)"#,
     ),
     (
         "gerbera",
@@ -54,7 +54,7 @@ pub const KITS: &[(&str, &str)] = &[
     ),
     (
         "poppy",
-        r#"{"size": 32 (head width in mm, also "diameter"; 64 mm is 8 studs across; 20-64), "petals": 4 (3-5), "open": 0.3 (0-1), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, cupped petals, a spoked centre; stem: plain Dark Green Ø4.5 with a bud branch; colours: main (petals), centre (default Black)"#,
+        r#"{"size": 32 (head width in mm, also "diameter"; 64 mm is 8 studs across; 20-64), "petals": 4 (3-5), "open": 0.3 (0-1), "broad": false (shallow broad petals and a stamen cluster), "stem_height": 0, "mount": true (a bar hole up the hub for a printed stem's tip bar; lifts the hub about 6 mm; only with stem_height 0), "base": [2, 2]} — hub, cupped petals, a spoked centre; stem: plain Dark Green Ø4.5 with a bud branch; colours: main (petals), centre (default Black)"#,
     ),
     (
         "cornflower",
@@ -62,7 +62,7 @@ pub const KITS: &[(&str, &str)] = &[
     ),
     (
         "spike",
-        r#"{"kind": "lupin" (snapdragon|lupin|lavender|larkspur; also "species"), "height": 36 (12-48), "rings": 6 (2-10), "florets_per_ring": 5 (3-6), "taper": 0.3 (0-0.8), "floret_size": 6 (3-8), "stem_height": 6 (0-24), "mount": true (a bar hole up a foot under the stem, for a printed stem's tip bar; needs stem_height ≥ 4.8), "base": [2, 1]} — a bar stem, floret collars in three sizes; stem: snapdragon/lupin/larkspur a straight Dark Green Ø5 stalk with 2 bud branches near the top; lavender a Reddish Brown Ø3.5 sprig branching into 3 more heads"#,
+        r#"{"kind": "lupin" (snapdragon|lupin|lavender|larkspur; also "species"), "height": 36 (12-48), "rings": 6 (2-10), "florets_per_ring": 5 (3-6), "taper": 0.3 (0-0.8), "floret_size": 6 (3-8), "clustered": false (cup-shaped lavender florets), "stem_height": 6 (0-24), "mount": true (a bar hole up a foot under the stem, for a printed stem's tip bar; needs stem_height ≥ 4.8), "base": [2, 1]} — a bar stem, floret collars in three sizes; stem: snapdragon/lupin/larkspur a straight Dark Green Ø5 stalk with 2 bud branches near the top; lavender a Reddish Brown Ø3.5 sprig branching into 3 more heads"#,
     ),
     (
         "umbel",
@@ -331,6 +331,8 @@ struct Petals {
     t: f64,
     /// Widest petal (less where there is no room).
     w: f64,
+    /// Carry more of the width toward the tip for a rounded shoulder.
+    broad: bool,
 }
 
 /// A petal part: a clip (mouth toward the flower's axis), its neck, and `per` petals cut
@@ -394,12 +396,15 @@ fn petal_part(key: &str, label: &str, r_b: f64, p: &Petals) -> Result<Vec<Value>
     let rim = q1[0].min(s1[0]);
     let u1 = rim - 0.25;
     let kk = (p.step / 2.0).sin() * 0.92;
-    let w = p.w.min(2.0 * u1 * kk / (1.0 + kk));
-    let wr = (w * 0.45)
+    // A broad petal carries its width closer to the rim while keeping its shoulders
+    // inside the next petal's sector. Leave a small gap for the separate prints.
+    let shoulder = if p.broad { 0.22 } else { 0.5 };
+    let w = p.w.min(2.0 * u1 * kk / (1.0 + 2.0 * shoulder * kk));
+    let wr = (w * if p.broad { 0.65 } else { 0.45 })
         .min(2.0 * us * (p.step / 2.0).sin() * 0.85)
         .max(1.0)
         .min(w);
-    let um = (u1 - w / 2.0).max(us + 0.3);
+    let um = (u1 - w * shoulder).max(us + 0.3);
     if w < 1.2 || u1 <= us + 1.0 {
         return Err(CustomError::InvalidShape(format!(
             "{label}: no room for petals between the clip (out to {us:.1} mm) and the rim ({u1:.1} mm); make the flower bigger"
@@ -565,6 +570,7 @@ fn rose(p: &Value) -> Result<(KitDef, Value)> {
     let size = num(p, "size", 36.0, 24.0, MAX_HEAD)?;
     let n = num(p, "petals", 4.0, 3.0, 5.0)?.round() as usize;
     let open = num(p, "open", 0.4, 0.0, 1.0)?;
+    let rounded = p["rounded"].as_bool().unwrap_or(false);
     let sh = stem_height(p)?;
     let base = base_param(p, [2, 2])?;
     let at = base_centre(&base);
@@ -588,10 +594,11 @@ fn rose(p: &Value) -> Result<(KitDef, Value)> {
             per: 1,
             step,
             b0: 50.0,
-            b1: 80.0 - 40.0 * open,
+            b1: if rounded { 72.0 - 30.0 * open } else { 80.0 - 40.0 * open },
             reach: r,
             t: 1.2,
             w: size,
+            broad: rounded,
         },
     )?;
     let middle = petal_part(
@@ -602,10 +609,11 @@ fn rose(p: &Value) -> Result<(KitDef, Value)> {
             per: 1,
             step,
             b0: 66.0,
-            b1: 86.0 - 22.0 * open,
+            b1: if rounded { 76.0 - 18.0 * open } else { 86.0 - 22.0 * open },
             reach: 0.78 * r,
             t: 1.2,
             w: size,
+            broad: rounded,
         },
     )?;
     // The bud: spiral walls round a domed core, printed upright on its peg.
@@ -691,7 +699,7 @@ fn rose(p: &Value) -> Result<(KitDef, Value)> {
             sockets: base.clone(),
             mount: hub_mount,
         },
-        json!({"size": size, "petals": n, "open": open, "stem_height": sh, "mount": h.mount, "base": dims(&base)}),
+        json!({"size": size, "petals": n, "open": open, "rounded": rounded, "stem_height": sh, "mount": h.mount, "base": dims(&base)}),
     ))
 }
 
@@ -741,6 +749,7 @@ fn daisy(p: &Value) -> Result<(KitDef, Value)> {
             reach: size / 2.0,
             t: 1.2,
             w: pw * room,
+            broad: false,
         },
     )?;
     // A disc over the clips, on a column down to the hole.
@@ -798,6 +807,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
     let n = num(p, "fans", 4.0, 3.0, 4.0)?.round() as usize;
     let per = num(p, "per_fan", 4.0, 2.0, 5.0)?.round() as usize;
     let cup = num(p, "cup", 25.0, 0.0, 60.0)?;
+    let tufted = !gerbera && p["tufted"].as_bool().unwrap_or(false);
     let sh = stem_height(p)?;
     let base = base_param(p, [2, 2])?;
     let at = base_centre(&base);
@@ -814,7 +824,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
     let (hub_part, top, hub_mount) = hub(at, &h, &base);
     let c = clip();
     let r = size / 2.0;
-    let wf = if gerbera { 0.8 } else { 0.55 };
+    let wf = if gerbera { 0.8 } else if tufted { 0.86 } else { 0.55 };
     let outer = petal_part(
         "o",
         "outer fan",
@@ -822,11 +832,12 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
         &Petals {
             per,
             step,
-            b0: 0.0,
-            b1: 0.0,
+            b0: if tufted { 57.0 } else { 0.0 },
+            b1: if tufted { 12.0 } else { 0.0 },
             reach: r,
             t: 1.0,
             w: wf * 2.0 * r * (step / 2.0).sin(),
+            broad: tufted,
         },
     )?;
     let inner = petal_part(
@@ -841,6 +852,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
             reach: 0.82 * r,
             t: 1.0,
             w: wf * 2.0 * r * (step / 2.0).sin(),
+            broad: tufted,
         },
     )?;
     let r_c = (r_b - c.r_out() - 0.4).max(2.4);
@@ -853,6 +865,23 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
                 cap_profile(r_c * 0.7, z + 1.2, r_c * 0.35),
                 360.0,
             );
+        } else if tufted {
+            // Two staggered ranks of flared florets stand on the same peg-in centre.
+            let radial = r_c * 0.7;
+            let width = (radial * 0.32).clamp(0.6, 1.55);
+            for (count, radius, reach, lean) in [(8, radial, 0.37, 0.20_f64), (4, radial * 0.42, 0.49, 0.08)] {
+                for (i, angle) in angles(count, PI / count as f64).into_iter().enumerate() {
+                    let (s, c) = angle.sin_cos();
+                    k.cone(
+                        [radius * c, radius * s, z - 0.35],
+                        [lean * c, lean * s, (1.0 - lean * lean).sqrt()],
+                        r * (reach + 0.025 * (i % 3) as f64),
+                        width * 0.64,
+                        width,
+                        false,
+                    );
+                }
+            }
         } else {
             k.revolve(
                 [0.0, 0.0],
@@ -863,6 +892,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
         }
     });
     let flat_why = "upright on its clip's foot as it sits in the flower: the C in the bed plane. Outer fans lie flat on the bed; the cupped inner fans rise at less than 45° and are flagged";
+    let why = if tufted { PETAL_WHY } else { flat_why };
     let parts = vec![
         hub_part,
         petal_def(
@@ -871,15 +901,15 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
             "main",
             outer,
             ring_copies(at, r_b, &h.low, top),
-            flat_why,
+            why,
         ),
         petal_def(
             "inner_fan",
             "inner petal fan",
-            "main",
+            if tufted { "inner" } else { "main" },
             inner,
             ring_copies(at, r_b, &h.high, top + c.height + 0.4),
-            flat_why,
+            why,
         ),
         petal_def(
             "centre",
@@ -902,7 +932,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
         ),
         (vec![(3, 0)], "press the centre in".into()),
     ];
-    let roles = if gerbera {
+    let mut roles = if gerbera {
         vec![
             ("main", "Orange"),
             ("centre", "Reddish Brown"),
@@ -911,10 +941,17 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
     } else {
         vec![
             ("main", "Medium Lavender"),
-            ("centre", "Yellow"),
+            ("centre", if tufted { "Lavender" } else { "Yellow" }),
             ("stem", "Green"),
         ]
     };
+    if tufted {
+        roles.push(("inner", "Medium Lavender"));
+    }
+    let mut full = json!({"size": size, "fans": n, "per_fan": per, "cup": cup, "stem_height": sh, "mount": h.mount, "base": dims(&base)});
+    if !gerbera {
+        full["tufted"] = json!(tufted);
+    }
     Ok((
         KitDef {
             parts,
@@ -923,7 +960,7 @@ fn fans_flower(p: &Value, gerbera: bool) -> Result<(KitDef, Value)> {
             sockets: base.clone(),
             mount: hub_mount,
         },
-        json!({"size": size, "fans": n, "per_fan": per, "cup": cup, "stem_height": sh, "mount": h.mount, "base": dims(&base)}),
+        full,
     ))
 }
 
@@ -931,6 +968,7 @@ fn poppy(p: &Value) -> Result<(KitDef, Value)> {
     let size = num(p, "size", 32.0, 20.0, MAX_HEAD)?;
     let n = num(p, "petals", 4.0, 3.0, 5.0)?.round() as usize;
     let open = num(p, "open", 0.3, 0.0, 1.0)?;
+    let broad = p["broad"].as_bool().unwrap_or(false);
     let sh = stem_height(p)?;
     let base = base_param(p, [2, 2])?;
     let at = base_centre(&base);
@@ -952,17 +990,37 @@ fn poppy(p: &Value) -> Result<(KitDef, Value)> {
         &Petals {
             per: 1,
             step,
-            b0: 48.0,
-            b1: 74.0 - 28.0 * open,
+            b0: if broad { 0.0 } else { 48.0 },
+            b1: if broad { 32.0 - 12.0 * open } else { 74.0 - 28.0 * open },
             reach: size / 2.0,
             t: 1.2,
             w: size,
+            broad,
         },
     )?;
-    // A flat centre with eight spokes, face down; its column clears the clips.
     let rc = (r_b + c.r_out()) * 0.75;
-    // A flat disc, face down. (Spokes cut into the face would print as bridges.)
-    let (centre, tip) = face_down_centre(rc, 1.2, c.height + 0.8, |_| {});
+    let (centre, pose, orientation) = if broad {
+        let (stamens, _) = upright_centre(rc * 0.8, |k, z| {
+            let cluster = rc * 0.5;
+            let width = (cluster * 0.3).min(1.2);
+            for (i, angle) in angles(9, 0.0).into_iter().enumerate() {
+                let (s, c) = angle.sin_cos();
+                k.cone(
+                    [cluster * c, cluster * s, z - 0.35],
+                    [0.0, 0.0, 1.0],
+                    1.8 + 0.5 * (i % 3) as f64,
+                    width * 0.7,
+                    width,
+                    false,
+                );
+            }
+            k.cone([0.0, 0.0, z - 0.35], [0.0, 0.0, 1.0], 2.4, width * 1.4, width * 1.6, false);
+        });
+        (stamens, centre_copy(at, top), "upright on its split peg with the stamens facing up")
+    } else {
+        let (disc, tip) = face_down_centre(rc, 1.2, c.height + 0.8, |_| {});
+        (disc, flipped_copy(at, top, tip), "face down, peg up: a flat disc, the peg's halves close in the bed plane")
+    };
     let parts = vec![
         hub_part,
         petal_def(
@@ -978,8 +1036,8 @@ fn poppy(p: &Value) -> Result<(KitDef, Value)> {
             "centre",
             "centre",
             centre,
-            vec![flipped_copy(at, top, tip)],
-            "face down, peg up: a flat disc, the peg's halves close in the bed plane",
+            vec![pose],
+            orientation,
         ),
     ];
     let steps = vec![
@@ -998,7 +1056,7 @@ fn poppy(p: &Value) -> Result<(KitDef, Value)> {
             sockets: base.clone(),
             mount: hub_mount,
         },
-        json!({"size": size, "petals": n, "open": open, "stem_height": sh, "mount": h.mount, "base": dims(&base)}),
+        json!({"size": size, "petals": n, "open": open, "broad": broad, "stem_height": sh, "mount": h.mount, "base": dims(&base)}),
     ))
 }
 
@@ -1111,6 +1169,7 @@ fn spike(p: &Value) -> Result<(KitDef, Value)> {
             "`kind` is snapdragon, lupin, lavender or larkspur".into(),
         ));
     }
+    let clustered = kind == "lavender" && p["clustered"].as_bool().unwrap_or(false);
     let height = num(p, "height", 36.0, 12.0, 48.0)?;
     let rings = num(p, "rings", 6.0, 2.0, 10.0)?.round() as usize;
     let per = num(p, "florets_per_ring", 5.0, 3.0, 6.0)?.round() as usize;
@@ -1246,6 +1305,14 @@ fn spike(p: &Value) -> Result<(KitDef, Value)> {
                         s * 0.48,
                         false,
                     ),
+                    "lavender" if clustered => {
+                        let axis = dirn(58f64.to_radians());
+                        let reach = s * 0.86;
+                        let rim = (s * 0.29).max(1.25);
+                        k.cone(from, axis, reach, 0.8, rim, false);
+                        let cup = std::array::from_fn(|i| from[i] + (reach - 1.0) * axis[i]);
+                        k.cylinder(cup, axis, 1.2, rim - 0.65, true);
+                    }
                     _ => k.cone(
                         from,
                         dirn(75f64.to_radians()),
@@ -1289,7 +1356,7 @@ fn spike(p: &Value) -> Result<(KitDef, Value)> {
             sockets: base.clone(),
             mount: spike_mount,
         },
-        json!({"kind": kind, "height": height, "rings": rings, "florets_per_ring": per, "taper": taper, "floret_size": fs, "stem_height": sh, "mount": spike_mount.is_some(), "base": dims(&base)}),
+        json!({"kind": kind, "clustered": clustered, "height": height, "rings": rings, "florets_per_ring": per, "taper": taper, "floret_size": fs, "stem_height": sh, "mount": spike_mount.is_some(), "base": dims(&base)}),
     ))
 }
 

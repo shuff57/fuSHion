@@ -219,6 +219,8 @@ mod tests {
     #[test]
     fn turning_moves_cells_like_rot() {
         let l = CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: "B001".into(),
             kind: CustomKind::Brick,
             colors: Default::default(),

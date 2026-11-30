@@ -31,6 +31,9 @@ wgpu.workspace = true
 bytemuck.workspace = true
 rfd.workspace = true
 arboard = "3"
+sha2 = "0.10"
+tempfile = "3"
+zip.workspace = true
 
 [features]
 default = ["custom-bricks"]

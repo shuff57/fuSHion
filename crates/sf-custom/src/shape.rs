@@ -73,6 +73,11 @@ pub enum CustomShape {
         /// `None`: none listed (only columns that keep their top stay hollow).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sockets: Option<Vec<(i32, i32)>>,
+        /// Side studs on its walls, which face plates plug onto (see [`sf_core::face`]): each
+        /// on a cell's wall with no neighbour beside it, its centre `below_top_mm` under the
+        /// top. Cells are in the same frame as `cells`. Not with a `trim`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        side_studs: Vec<sf_core::SideStud>,
     },
 }
 

@@ -113,6 +113,8 @@ pub fn bake(m: &mut Model, key: &str, mesh: &DetailMesh, color: ColorId) {
 fn bake_at(m: &mut Model, key: &str, mesh: &DetailMesh, color: ColorId, origin: Cell, size: [i32; 2], plates: i32) {
     let [w, d] = size.map(|s| s.clamp(1, 255) as u8);
     let def = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: key.to_string(),
         kind: CustomKind::Detail { mesh: key.to_string(), name: "stem part".into() },
         cells: (0..w).flat_map(|x| (0..d).map(move |z| (x, z))).collect(),

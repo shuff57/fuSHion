@@ -62,6 +62,8 @@ pub struct Packed {
     pub unavailable: Vec<(String, ColorId)>,
     /// Notes for the report (details skipped or unsupported, say).
     pub warnings: Vec<String>,
+    /// Print sources of face plates, by mesh key.
+    pub sources: std::collections::BTreeMap<String, sf_core::DetailSource>,
     /// Display meshes of trimmed printed bricks.
     pub meshes: std::collections::BTreeMap<String, sf_core::DetailMesh>,
     /// What curving printed bricks did.
@@ -646,7 +648,7 @@ pub fn pack(c: &Compiled, avail: &dyn Availability, opts: &PackOptions) -> Packe
         });
         unavailable.sort();
         unavailable.dedup();
-        return Packed { placements, dropped, anchored, unavailable, compiled: owned, warnings: Vec::new(), meshes: Default::default(), curve_stats: None };
+        return Packed { placements, dropped, anchored, unavailable, compiled: owned, warnings: Vec::new(), meshes: Default::default(), curve_stats: None, sources: Default::default() };
     }
     unreachable!("the last attempt always returns")
 }
@@ -776,7 +778,7 @@ mod tests {
 
     fn build(json: &str, res: u32) -> (Compiled, Packed) {
         let s = Spec::from_json(json).unwrap();
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None, fill: None }).unwrap();
         let p = pack(&c, &UnknownAvailability, &PackOptions::default());
         (c, p)
     }
@@ -857,7 +859,7 @@ mod tests {
             let json = format!(r#"{{"shapes":[{}]}}"#, shapes.join(","));
             let Ok(spec) = Spec::from_json(&json) else { continue };
             let res = 8 + (case % 4) as u32 * 4;
-            let Ok(c) = compile(&spec, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None }) else { continue };
+            let Ok(c) = compile(&spec, &Palette::builtin(), &CompileOptions { resolution: Some(res), image: None, fill: None }) else { continue };
             let p = pack(&c, &UnknownAvailability, &PackOptions::default());
             let grid = p.compiled.as_ref().unwrap_or(&c).grid.clone();
             let mut owner = std::collections::HashMap::new();

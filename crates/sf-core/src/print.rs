@@ -49,6 +49,15 @@ pub struct CustomDef {
     /// frame as catalog parts' meshes. `None`: draw from `cells`, `studs` and `units`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<String>,
+    /// Side studs on the brick's walls, which hold face plates (see [`crate::face`]). They
+    /// are part of the brick's geometry (its id) and turn with it. On a face plate: its
+    /// sockets, each on the column in front of the stud it takes, `face` the way its mouth
+    /// looks (toward the stud) and `below_top_mm` its centre's height under the plate's box.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub side_studs: Vec<crate::face::SideStud>,
+    /// A face plate (a `Detail` hung on side studs, not resting on studs from below).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub face_plate: bool,
 }
 
 /// The true surface a printed brick follows. Frame: millimetres in the brick's own print
@@ -159,6 +168,11 @@ impl CustomDef {
             CustomKind::Detail { name, .. } => format!("printed {name} {}", self.id),
         }
     }
+
+    /// Whether this is a face plate (see [`crate::face`]).
+    pub fn is_face_plate(&self) -> bool {
+        self.face_plate
+    }
 }
 
 /// A triangle mesh for a detail part, in the same frame as catalog parts' LDraw meshes: LDU,
@@ -241,6 +255,14 @@ pub struct KitPart {
     pub copies: Vec<KitPose>,
 }
 
+impl KitPart {
+    /// Whether this part mounts the kit onto studs. A kit clipped directly to a stem's
+    /// bar uses the loose parts without their socket bases.
+    pub fn has_socket_base(&self) -> bool {
+        self.source.source.get("kit_part").and_then(|k| k.get("base")).is_some_and(|b| !b.is_null())
+    }
+}
+
 /// A rigid placement: `world = rotation · local + position` (LDU, rotation row-major).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KitPose {
@@ -281,6 +303,8 @@ impl DetailDesign {
     /// The placement definition for one use of this design, numbered `id`.
     pub fn instance(&self, id: &str) -> CustomDef {
         CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: id.to_string(),
             kind: CustomKind::Detail {
                 mesh: self.name.clone(),
@@ -306,6 +330,11 @@ pub struct DetailSource {
     pub source: serde_json::Value,
 }
 
+/// Whether printed parts get **round** studs (`true`: fuSHion's X2 flared studs, any of which
+/// can stand alone, so a lone stud is a unit of its own and a 1×1 can be printed) or Slant 3D
+/// style **fused** studs (`false`: pairs and triples only, a lone stud is left flat).
+pub const ROUND_STUDS: bool = true;
+
 /// How a run of `len` studs (at least 2) splits into units: pairs, and for an odd run one
 /// triple as near the middle as parity allows. 3 → T, 5 → P T, 7 → P T P, 9 → P P T P.
 pub fn split_run(len: usize) -> Vec<usize> {
@@ -320,9 +349,10 @@ pub fn split_run(len: usize) -> Vec<usize> {
     out
 }
 
-/// The fused units on top of a part in its unrotated local frame: each unit is its columns
-/// `(lx, lz)` in row order. `None` when a stud would stand alone in its row (a 1×1, or a
-/// slope with a single stud): such a part can't be printed.
+/// The stud units on top of a part in its unrotated local frame: each unit is its columns
+/// `(lx, lz)` in row order. With fused studs, `None` when a stud would stand alone in its row
+/// (a 1×1, or a slope with a single stud): such a part can't be printed. With
+/// [`ROUND_STUDS`] a lone stud is a unit of one (`None` only with no studs at all).
 ///
 /// Rows run along the longer side of the stud area (ties: along `z`); if that leaves a lone
 /// stud the other axis is tried, as `sf_custom` does.
@@ -364,6 +394,10 @@ pub fn units_local(def: &PartDef) -> Option<Vec<Vec<(u8, u8)>>> {
             }
         }
         if runs.iter().any(|r| r.len() == 1) {
+            if ROUND_STUDS && along_z != first {
+                // Neither axis avoids a lone stud: round studs don't mind.
+                return Some(round_units(runs));
+            }
             continue 'axis;
         }
         let mut units = Vec::new();
@@ -377,6 +411,23 @@ pub fn units_local(def: &PartDef) -> Option<Vec<Vec<(u8, u8)>>> {
         return Some(units);
     }
     None
+}
+
+/// Runs split into units: pairs and triples, and (round studs) a lone stud on its own.
+fn round_units<T: Copy>(runs: Vec<Vec<T>>) -> Vec<Vec<T>> {
+    let mut units = Vec::new();
+    for run in runs {
+        if run.len() == 1 {
+            units.push(run);
+            continue;
+        }
+        let mut i = 0;
+        for n in split_run(run.len()) {
+            units.push(run[i..i + n].to_vec());
+            i += n;
+        }
+    }
+    units
 }
 
 /// Fused units (each a row of grid columns) and the columns left flat.
@@ -424,7 +475,11 @@ pub fn stud_layout(
     let mut flat = Vec::new();
     for run in runs {
         if run.len() == 1 {
-            flat.push(run[0]);
+            if ROUND_STUDS {
+                units.push(run);
+            } else {
+                flat.push(run[0]);
+            }
             continue;
         }
         let mut i = 0;
@@ -436,13 +491,16 @@ pub fn stud_layout(
     (units, flat)
 }
 
-/// Can this catalog part be printed with fused studs? Plain bricks and plates (not a 1×1)
-/// and slopes with at least two studs (the 2×2 slope). Tiles, inverted slopes, cheese
-/// slopes and the 2×1 slope have no printable form yet.
+/// Can this catalog part be printed? Plain bricks and plates (with fused studs, not a 1×1)
+/// and slopes at least two studs wide and deep (a 1-wide slope has no tube to grip with,
+/// and with fused studs a single stud on top). Tiles, inverted slopes, cheese slopes and the
+/// 2×1 slope have no printable form yet.
 pub fn printable(def: &PartDef) -> bool {
     match def.shape {
         Shape::Box => units_local(def).is_some(),
-        Shape::Slope { high } => high >= 1 && def.size[0] >= 2 && units_local(def).is_some(),
+        Shape::Slope { high } => {
+            high >= 1 && def.size[0] >= 2 && (!ROUND_STUDS || def.size[1] >= 2) && units_local(def).is_some()
+        }
         Shape::Tile | Shape::InvertedSlope { .. } => false,
     }
 }
@@ -550,9 +608,10 @@ mod tests {
 
     #[test]
     fn printable_parts() {
-        assert!(!part_printable("3005"), "1 × 1 brick has a lone stud");
-        assert!(!part_printable("3024"), "1 × 1 plate has a lone stud");
-        assert!(!part_printable("3040b"), "2 × 1 slope has one stud");
+        // Round studs: a lone stud is fine, so 1 × 1s print; a 1-wide slope has no tube.
+        assert_eq!(part_printable("3005"), ROUND_STUDS, "1 × 1 brick has a lone stud");
+        assert_eq!(part_printable("3024"), ROUND_STUDS, "1 × 1 plate has a lone stud");
+        assert!(!part_printable("3040b"), "2 × 1 slope is one wide with one stud");
         assert!(!part_printable("3665b"), "inverted slope");
         assert!(!part_printable("54200"), "cheese slope");
         assert!(!part_printable("3070b"), "tile");
@@ -591,6 +650,8 @@ mod tests {
     fn l_brick() -> CustomDef {
         // An L: three along x, one more at (0, 1).
         CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: "B001".into(),
             kind: CustomKind::Brick,
             cells: vec![(0, 0), (1, 0), (2, 0), (0, 1)],
@@ -623,6 +684,30 @@ mod tests {
     }
 
     #[test]
+    fn side_studs_turn_with_the_part_and_round_trip() {
+        use crate::face::{Face, SideStud};
+        let mut def = l_brick();
+        def.side_studs = vec![SideStud { cell: (2, 0), face: Face::Front, below_top_mm: 4.0 }];
+        let p = Placement::printed(def.clone(), 4, Cell::new(10, 0, 20), Rot(0));
+        assert_eq!(p.side_studs(), vec![((12, 20), Face::Front, 4.0)]);
+        // A quarter turn: (2, 0) goes where local_to_grid puts it, and the front wall faces −x.
+        let r = Placement::printed(def.clone(), 4, Cell::new(0, 0, 0), Rot(1));
+        let ((x, z), face, below) = r.side_studs()[0];
+        assert_eq!((x, z), r.local_to_grid(2, 0));
+        assert_eq!((face, below), (Face::Left, 4.0));
+        // The stud's wall faces out of the part: the cell beyond it is empty.
+        let (nx, nz) = face.normal();
+        assert!(!r.cells().any(|c| c.x == x + nx && c.z == z + nz));
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("side_studs") && !json.contains("face_plate"));
+        assert_eq!(serde_json::from_str::<Placement>(&json).unwrap(), r);
+        // Old models without the fields still load.
+        let plain = serde_json::to_string(&Placement::printed(l_brick(), 4, Cell::new(0, 0, 0), Rot(0))).unwrap();
+        assert!(!plain.contains("side_studs"));
+        assert!(serde_json::from_str::<Placement>(&plain).unwrap().side_studs().is_empty());
+    }
+
+    #[test]
     fn stud_layout_splits_runs_under_edges_above() {
         // A run of 6 along x under two parts above (x 0..3 → part 1, x 3..6 → part 2):
         // 3 + 3 → two triples; a run of 5 under 1 + 4 → one flat column and two pairs.
@@ -632,8 +717,14 @@ mod tests {
         assert!(flat.is_empty());
         let studs: Vec<(i32, i32)> = (0..5).map(|x| (x, 0)).collect();
         let (u, flat) = stud_layout(&studs, true, |x, _| Some(if x < 1 { 1 } else { 2 }));
-        assert_eq!(flat, vec![(0, 0)]);
-        assert_eq!(u.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
+        if ROUND_STUDS {
+            // The lone column is a unit of its own.
+            assert!(flat.is_empty());
+            assert_eq!(u.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 2, 2]);
+        } else {
+            assert_eq!(flat, vec![(0, 0)]);
+            assert_eq!(u.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
+        }
         // Nothing above: one run.
         let (u, _) = stud_layout(&studs, true, |_, _| None);
         assert_eq!(u.iter().map(Vec::len).sum::<usize>(), 5);

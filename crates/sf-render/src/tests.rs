@@ -144,6 +144,8 @@ fn printed(def: sf_core::CustomDef, color: ColorId, at: Cell) -> Placement {
 
 fn l_brick() -> sf_core::CustomDef {
     sf_core::CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: "B001".into(),
         kind: sf_core::CustomKind::Brick,
         // An L: a row of four along x and one more at (0, 1).
@@ -473,6 +475,8 @@ fn dome_mesh(n: usize) -> sf_core::DetailMesh {
 fn trimmed_brick(mesh: Option<&str>) -> sf_core::CustomDef {
     let cells = vec![(0, 0), (1, 0), (0, 1), (1, 1)];
     sf_core::CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: "B007".into(),
         kind: sf_core::CustomKind::Brick,
         cells: cells.clone(),

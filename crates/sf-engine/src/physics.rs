@@ -71,6 +71,11 @@ pub fn analyze(model: &Model) -> Analysis {
         // Details fill only what their mesh reaches, not their whole box.
         for c in crate::details::occupied_cells(p, &model.meshes) {
             if let Some(&j) = owner.get(&c) {
+                // Face plates' boxes overlap where a layer-1 plate lies over a layer-0 one;
+                // the engine keeps their real shapes apart.
+                if p.is_face_plate() && ps[j].is_face_plate() {
+                    continue;
+                }
                 if !overlaps.contains(&[j, i]) {
                     overlaps.push([j, i]);
                 }
@@ -91,6 +96,30 @@ pub fn analyze(model: &Model) -> Analysis {
             }
             let e = studs.entry((i, j)).or_insert((0, Cell::new(x, top, z)));
             e.0 += 1;
+        }
+    }
+    // Side studs into face plates' sockets: a stud on a brick's wall meets a socket on the
+    // column in front of it, at the same height, its mouth facing back at the stud.
+    let mut sockets: HashMap<(i32, i32, i64), usize> = HashMap::new();
+    for (j, q) in ps.iter().enumerate().filter(|(_, q)| q.is_face_plate()) {
+        let top = 3.2 * q.top() as f64;
+        for ((x, z), face, below) in q.side_studs() {
+            let (nx, nz) = face.normal();
+            // Key by the stud's column (behind the socket) and height (0.01 mm).
+            sockets.insert((x + nx, z + nz, ((top - below as f64) * 100.0).round() as i64), j);
+        }
+    }
+    if !sockets.is_empty() {
+        for (i, p) in ps.iter().enumerate().filter(|(_, p)| !p.is_face_plate()) {
+            let top = 3.2 * p.top() as f64;
+            for ((x, z), face, below) in p.side_studs() {
+                let h = ((top - below as f64) * 100.0).round() as i64;
+                let Some(&j) = sockets.get(&(x, z, h)) else { continue };
+                let (nx, nz) = face.normal();
+                let at = Cell::new(x + nx, p.top() - 2, z + nz);
+                let e = studs.entry((i, j)).or_insert((0, at));
+                e.0 += 1;
+            }
         }
     }
     let mut connections: Vec<(usize, usize, u32)> = studs.iter().map(|(&(a, b), &(s, _))| (a, b, s)).collect();

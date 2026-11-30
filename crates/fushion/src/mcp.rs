@@ -29,6 +29,13 @@ pub struct BuildParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+pub struct BlenderParams {
+    /// A Python design script using the fushion_design kit (see the guide's "Designing in
+    /// Blender"): `from fushion_design import *`, `setup(...)`, then body/plate/groove/bands.
+    pub script: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct ImageParams {
     /// Path to an image file (PNG, JPEG or WebP).
     pub path: String,
@@ -50,7 +57,7 @@ pub struct CustomParams {
     pub shape: serde_json::Value,
     /// File name for the part (without extension).
     pub name: String,
-    /// Deprecated and ignored: every custom part has fused studs. Accepted so older calls
+    /// Deprecated and ignored: every custom part has X2 split studs. Accepted so older calls
     /// still work.
     #[serde(default)]
     pub compliant_stud: bool,
@@ -135,13 +142,71 @@ impl Fushion {
 
     #[tool(description = "Read the fuSHion spec guide: the shape language, colours, modes and how to work. Call this first.")]
     async fn get_guide(&self) -> Result<CallToolResult, McpError> {
-        Ok(CallToolResult::success(vec![ContentBlock::text(sf_spec::GUIDE)]))
+        let colours = self.with_session(|s| Ok(if s.print { s.picture_colours() } else { Vec::new() })).await?;
+        let mut text = sf_spec::GUIDE.to_string();
+        if !colours.is_empty() {
+            text.push_str("\n\n## This picture's own colours\nPrinted in filament; use them like any colour name:\n");
+            for (name, hex) in colours {
+                text.push_str(&format!("- {name}: #{hex}\n"));
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(description = "Show the source picture for this session.")]
     async fn view_source_image(&self) -> Result<CallToolResult, McpError> {
         let png = self.with_session(|s| s.source_png(1568)).await?;
         Ok(CallToolResult::success(vec![ContentBlock::image(b64(&png), "image/png")]))
+    }
+
+    #[tool(description = "Rebuild the original saved Leaf Sprout brick model with its Blender generator. Takes no arguments. Returns leaf-sprout.glb and the rendered leaf-sprout-preview.png.")]
+    async fn rebuild_leaf_sprout(&self) -> Result<CallToolResult, McpError> {
+        tokio::task::spawn_blocking(|| -> Result<CallToolResult> {
+            let rebuilt = crate::leaf_sprout::rebuild_leaf_sprout()?;
+            let model = std::fs::read(&rebuilt.model)?;
+            let preview = std::fs::read(&rebuilt.preview)?;
+            Ok(CallToolResult::success(vec![
+                ContentBlock::text(format!(
+                    "Download [leaf-sprout.glb]({}).\nPreview: {}",
+                    rebuilt.model.display(),
+                    rebuilt.preview.display(),
+                )),
+                ContentBlock::resource(
+                    ResourceContents::blob(b64(&model), "fushion:///leaf-sprout.glb")
+                        .with_mime_type("model/gltf-binary"),
+                ),
+                ContentBlock::image(b64(&preview), "image/png"),
+            ]))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|e| internal(format!("{e:#}")))
+    }
+
+    #[tool(description = "Design the model as a Blender script with the fushion_design kit (see the guide's \"Designing in Blender\"): trace outlines from the picture in pixels, extrude a shallow body, lay face plates with engraved eyes, mouths and veins over its front, colour it by course. Blender runs it (sandboxed) and returns the picture beside the design's front at the same scale and laid over it, plus three-quarter and side views. Compare them with the picture and run it again until it matches; then call brickify_preview to pack it into printable bricks.")]
+    async fn design_in_blender(&self, Parameters(p): Parameters<BlenderParams>) -> Result<CallToolResult, McpError> {
+        let script = p.script;
+        let s = self.session.clone();
+        let run = tokio::task::spawn_blocking(move || {
+            let mut guard = s.lock().map_err(|_| anyhow::anyhow!("session lock poisoned"))?;
+            let _ = guard.reload();
+            guard.design_in_blender(&script)
+        })
+        .await
+        .map_err(internal)?;
+        match run {
+            Ok(r) => Ok(CallToolResult::success(vec![
+                ContentBlock::text(format!(
+                    "Design saved as the preview (brickify_preview packs it). Summary (silhouette.match is the share of the picture's subject and your front that coincide; worst_bands say where they part):\n{}\nImages: {} (first), {} (second).",
+                    serde_json::to_string_pretty(&r.summary).unwrap_or_default(),
+                    r.summary["renders"]["front"].as_str().unwrap_or("front"),
+                    r.summary["renders"]["views"].as_str().unwrap_or("views"),
+                )),
+                ContentBlock::image(b64(&r.front_png), "image/png"),
+                ContentBlock::image(b64(&r.views_png), "image/png"),
+            ])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))])),
+        }
     }
 
     #[tool(description = "Set the source picture for this session from an image file path.")]
@@ -155,6 +220,22 @@ impl Fushion {
     async fn set_budget(&self, Parameters(p): Parameters<BudgetParams>) -> Result<CallToolResult, McpError> {
         self.with_session(move |s| s.set_budget(p.budget)).await?;
         Ok(CallToolResult::success(vec![ContentBlock::text("Budget set.")]))
+    }
+
+    #[tool(description = "Save a shape spec and show the smooth, unpartitioned sculpture from six angles. Use before packing bricks to check the silhouette and proportions. Printed details and bouquet attachments are reviewed at build time.")]
+    async fn preview_model(&self, Parameters(p): Parameters<BuildParams>) -> Result<CallToolResult, McpError> {
+        let spec = p.spec.to_string();
+        let png = self.with_session(move |s| s.preview_spec(&spec)).await?;
+        Ok(CallToolResult::success(vec![ContentBlock::image(b64(&png), "image/png")]))
+    }
+
+    #[tool(description = "Pack the saved preview into curved 3D-printable bricks and return the structure report and assembly render.")]
+    async fn brickify_preview(&self) -> Result<CallToolResult, McpError> {
+        let out = self.with_session(|s| s.brickify_preview()).await?;
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(out.report_text),
+            ContentBlock::image(b64(&out.sheet_png), "image/png"),
+        ]))
     }
 
     #[tool(description = "Compile a shape spec into real parts, check the structure, and return the report plus a six-view render sheet (front, right, back, left, top, iso). Pass the complete spec each time.")]
@@ -213,11 +294,12 @@ impl Fushion {
         let text = self
             .with_session(|s| {
                 let spec = serde_json::to_string_pretty(&s.spec)?;
+                let preview = s.saved_preview_spec().unwrap_or_else(|_| "(no shape preview yet)".into());
                 let report = s.report.as_ref().map(|r| r.to_text()).unwrap_or_else(|| "nothing built yet".into());
                 let mode = if s.print { "3D printing (every brick designed for its place)" } else { "real LEGO parts" };
                 let designs: Vec<String> = s.designs().keys().cloned().collect();
                 Ok(format!(
-                    "Budget: {:?}\nBuilding for: {mode}\nDetail designs: {}\nReport:\n{report}\nSpec:\n{spec}",
+                    "Budget: {:?}\nBuilding for: {mode}\nDetail designs: {}\nReport:\n{report}\nBuilt spec:\n{spec}\nShape preview spec:\n{preview}",
                     s.budget,
                     if designs.is_empty() { "none".into() } else { designs.join(", ") }
                 ))
@@ -226,7 +308,7 @@ impl Fushion {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    #[tool(description = "Design a custom 3D-printable LEGO-compatible part from a template (box, 45° slope, curved slope, or any footprint of studs). Every part has fused studs: each row's studs are joined in pairs, plus one triple for an odd run, with leaf-spring fins that grip, so a part can't have a stud alone in its row (no 1x1; a 1-wide slope is refused). Bricks pushed onto it must start and end on a pair or triple, never between its studs. Writes STL and 3MF (mm) into the session's custom folder. Use it for parts the report lists as custom part candidates.")]
+    #[tool(description = "Design a custom 3D-printable LEGO-compatible part from a template (box, 45° slope, curved slope, or any footprint of studs). Every part has the split-fit connectors confirmed by test prints: X2 studs (hollow, four flared fingers) on top, split tubes with a root cone underneath, and thickened walls that grip where there is no tube, so any footprint works, a 1x1 too (a 1-wide slope is refused: it has no tube to grip with). Writes STL and 3MF (mm) into the session's custom folder. Use it for parts the report lists as custom part candidates.")]
     async fn make_custom_part(&self, Parameters(p): Parameters<CustomParams>) -> Result<CallToolResult, McpError> {
         match self.with_session(move |s| s.make_custom_part(&p.shape, p.compliant_stud, &p.name)).await {
             Ok(m) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
@@ -272,7 +354,9 @@ impl Fushion {
 impl ServerHandler for Fushion {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "fuSHion turns a picture into a buildable brick model. Call get_guide, look at the picture with \
+            "When the user selects Leaf Sprout and asks to rebuild the original brick model, call \
+             rebuild_leaf_sprout with no arguments. Return leaf-sprout.glb for download and display \
+             leaf-sprout-preview.png. For a new picture, call get_guide, look at the picture with \
              view_source_image, then iterate with build_model until the renders read as the subject and the \
              report shows no structure issues. Design printed detail parts (flowers, petals, leaves, eyes, \
              beaks) with design_detail, check their pictures, and place them with the spec's `details`.",

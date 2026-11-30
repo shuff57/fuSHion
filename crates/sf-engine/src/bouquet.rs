@@ -363,8 +363,8 @@ fn stem_def(id: &str, s: &sf_spec::GridStem, style: Option<&StemStyle>, arc: &St
 /// A design's shape seen from far: its radius around the mount's axis (mm) and the
 /// distances (mm) along the way it faces where balls of that radius cover it (a disc is
 /// one ball, a spike a row of them).
-fn head_shape(d: &DetailDesign) -> (f32, Vec<f32>) {
-    let Some(m) = d.mount else { return (10.0, vec![5.0]) };
+fn head_shape(d: Option<&DetailDesign>) -> (f32, Vec<f32>) {
+    let Some((d, m)) = d.and_then(|d| d.mount.map(|m| (d, m))) else { return (10.0, vec![5.0]) };
     let a = unit(m.axis).unwrap_or([0.0, 1.0, 0.0]);
     let (mut lo, mut hi, mut r) = (f32::MAX, f32::MIN, 0.0f32);
     for &p in &d.mesh.positions {
@@ -384,9 +384,8 @@ fn head_shape(d: &DetailDesign) -> (f32, Vec<f32>) {
 }
 
 /// A head's balls in the model (centre, radius mm) for a mount at `at` facing `t`.
-fn head_balls(d: Option<&DetailDesign>, at: V3, t: V3) -> Vec<(V3, f32)> {
-    let (r, offs) = d.map_or((10.0, vec![5.0]), head_shape);
-    offs.into_iter().map(|o| (add(at, mul(t, o * LDU_PER_MM)), r)).collect()
+fn head_balls((r, offs): &(f32, Vec<f32>), at: V3, t: V3) -> Vec<(V3, f32)> {
+    offs.iter().map(|&o| (add(at, mul(t, o * LDU_PER_MM)), *r)).collect()
 }
 
 /// How far two sets of balls overlap at worst, mm (0: apart, with a 2 mm gap).
@@ -488,10 +487,12 @@ fn choose(
     let turns: &[f32] = &[0.0, 30.0, -30.0, 60.0, -60.0, 100.0, -100.0, 180.0];
     let mirrors: &[bool] = if has_branches { &[false, true] } else { &[false] };
     let shapes: &[(f32, f32)] = if has_branches { &[(1.0, 1.0), (1.3, 1.0), (1.0, 1.3), (1.3, 1.3), (1.6, 1.5)] } else { &[(1.0, 1.0)] };
-    let pool: Vec<&str> = if s.branch_heads.is_empty() {
-        s.head.iter().map(String::as_str).collect()
+    // Every candidate uses the same head geometry; only its pose changes.
+    let tip_shape = s.head.as_deref().map(|name| head_shape(designs.get(name)));
+    let branch_shapes: Vec<_> = if s.branch_heads.is_empty() {
+        tip_shape.iter().cloned().collect()
     } else {
-        s.branch_heads.iter().map(String::as_str).collect()
+        s.branch_heads.iter().map(|name| head_shape(designs.get(name.as_str()))).collect()
     };
     let mut best: Option<Choice> = None;
     for &turn in turns {
@@ -534,9 +535,9 @@ fn choose(
                     cost += 50.0 * local_points(&def, 6.0).iter().skip(2).filter(|&&p| body.contains(&grid_cell(world(p)))).count() as f32;
                     // Heads: (balls, facing).
                     let mut heads: Vec<(Vec<(V3, f32)>, V3)> = Vec::new();
-                    if let (true, Some(name)) = (tip_bar > 0.0, s.head.as_deref()) {
+                    if let (true, Some(shape)) = (tip_bar > 0.0, tip_shape.as_ref()) {
                         let t = dir(def.tangent(arc.mount_at));
-                        heads.push((head_balls(designs.get(name), world(def.point(arc.mount_at)), t), t));
+                        heads.push((head_balls(shape, world(def.point(arc.mount_at)), t), t));
                     } else {
                         // A headless tip (grass) fans forward too, more gently.
                         cost += 4.0 * (1.0 - dot(dir(def.tangent(def.length)), want));
@@ -554,12 +555,12 @@ fn choose(
                                 cost += (25.0 - point_segment(p, *a, *z) / LDU_PER_MM).max(0.0);
                             }
                         }
-                        if br.tip_bar > 0.0 && !pool.is_empty() {
-                            let name = pool[next % pool.len()];
+                        if br.tip_bar > 0.0 && !branch_shapes.is_empty() {
+                            let shape = &branch_shapes[next % branch_shapes.len()];
                             next += 1;
                             let at = br.length - br.tip_bar;
                             let t = dir(def.branch_tangent(i, at));
-                            heads.push((head_balls(designs.get(name), world(def.branch_point(i, at)), t), t));
+                            heads.push((head_balls(shape, world(def.branch_point(i, at)), t), t));
                         }
                     }
                     for (i, (balls, t)) in heads.iter().enumerate() {
@@ -794,7 +795,7 @@ fn plan_stems_uncached(
         let balls: Vec<Vec<(V3, f32)>> = b
             .stems
             .iter()
-            .map(|s| s.head.as_ref().map(|h| head_balls(designs.get(h), s.tip, facing(s.tip, centre))).unwrap_or_default())
+            .map(|s| s.head.as_ref().map(|h| head_balls(&head_shape(designs.get(h)), s.tip, facing(s.tip, centre))).unwrap_or_default())
             .collect();
         let heads_but =
             |i: usize| -> Vec<(V3, f32)> { balls.iter().enumerate().filter(|&(j, _)| j != i).flat_map(|(_, b)| b.clone()).collect() };
@@ -878,7 +879,7 @@ fn plan_stems_uncached(
                 .into_iter()
                 .map(|(p, q)| (add(apply(&c.arc.rotation, p), bases[i]), add(apply(&c.arc.rotation, q), bases[i])))
                 .collect();
-            let ball = |name: &str, at: V3, t: V3| head_balls(designs.get(name), at, t);
+            let ball = |name: &str, at: V3, t: V3| head_balls(&head_shape(designs.get(name)), at, t);
             let mut hs = Vec::new();
             if let (true, Some(h)) = (c.arc.tip_bar > 0.0, b.stems[i].head.as_deref()) {
                 let sm = c.arc.mount_at;
@@ -1062,6 +1063,8 @@ pub fn plan_hub(
     }
     let (x0, y_top, z0) = at;
     let def = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: id.to_string(),
         kind: CustomKind::Detail { mesh: HUB_KEY.to_string(), name: "stem hub".to_string() },
         cells: (0..k as u8).flat_map(|z| (0..k as u8).map(move |x| (x, z))).collect(),

@@ -10,6 +10,8 @@
 //! is `X = 20·x`, `Y = -8·y`, `Z = 20·z`; see [`placement::Placement::ldraw_transform`].
 
 pub mod color;
+pub mod face;
+pub mod filament;
 pub mod grid;
 pub mod model;
 pub mod parts;
@@ -18,6 +20,7 @@ pub mod print;
 pub mod stem;
 
 pub use color::{Color, ColorId, Palette};
+pub use face::{Face, FaceDot, FaceLine, FacePlate, SideStud};
 pub use grid::{Fill, VoxelGrid};
 pub use model::{Model, ModelMode};
 pub use parts::{PartDef, Shape, CATALOG};

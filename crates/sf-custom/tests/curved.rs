@@ -31,7 +31,7 @@ fn shape(w: u32, d: u32, trim: Trim, p: &StudProfile) -> CustomShape {
         units,
         label: None,
         trim: Some(trim),
-        sockets: None,
+        sockets: None, side_studs: Vec::new(),
     }
 }
 
@@ -217,7 +217,7 @@ fn curved_compliant_socket_brick() {
         units: vec![],
         label: None,
         trim: Some(trim.clone()),
-        sockets: Some(vec![(0, 0), (1, 1)]),
+        sockets: Some(vec![(0, 0), (1, 1)]), side_studs: Vec::new(),
     };
     let t = build_trimmed(&s, &p).unwrap();
     check("socket dome", &t, &trim, 9.6);
@@ -257,7 +257,7 @@ fn pot_wall_keeps_only_listed_sockets() {
         units,
         label: None,
         trim: Some(trim.clone()),
-        sockets: Some(vec![(0, 0), (2, 0)]),
+        sockets: Some(vec![(0, 0), (2, 0)]), side_studs: Vec::new(),
     };
     let t = build_trimmed(&s, &p).unwrap();
     assert_eq!(t.dropped_studs, vec![(2, 0), (2, 1)]);
@@ -290,4 +290,43 @@ fn pot_wall_keeps_only_listed_sockets() {
         "kept column's hollow filled"
     );
     assert!(t.overhang_mm2 <= SUPPORT_AREA_MM2, "{}", t.overhang_mm2);
+}
+
+/// A brick holding a face plate follows its curve too: its side stud and the wall behind it
+/// stay (a protect box, as the engine adds), the rest is cut to the shape. Without the box the
+/// trim would cut the stud off, which is refused.
+#[test]
+fn curved_brick_keeps_its_side_stud() {
+    let p = StudProfile::split_fit();
+    // A 4 × 2 brick cut 5 mm short at its right end; its front stays where it is.
+    let trim = |protect: Vec<TrimBox>| Trim {
+        shapes: vec![add(TrimKind::Box { size: [28.0, 18.0, 30.0] }, ID, [13.0, 8.0, 5.0])],
+        protect,
+        overhang: false,
+    };
+    let stud = sf_core::SideStud { cell: (1, 0), face: sf_core::Face::Front, below_top_mm: 4.0 };
+    let mut sh = shape(4, 2, trim(Vec::new()), &p);
+    if let CustomShape::Printed { side_studs, .. } = &mut sh {
+        side_studs.push(stud);
+    }
+    // The stud stands out of the front wall (y < 0), outside the shape: refused unprotected.
+    let e = match build_trimmed(&sh, &p) {
+        Ok(_) => panic!("an unprotected side stud was cut off instead of refused"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e.contains("side stud"), "{e}");
+    // With the engine's protect box (sf_engine::curves::side_stud_boxes) it is kept.
+    let keep = TrimBox { min: [8.6, -1.9, 2.2], max: [15.4, 2.8, 9.0] };
+    if let CustomShape::Printed { trim: t, .. } = &mut sh {
+        *t = Some(trim(vec![keep]));
+    }
+    let t = match build_trimmed(&sh, &p) {
+        Ok(t) => t,
+        Err(e) => panic!("{e}"),
+    };
+    assert!(analyze_stl(&t.part.stl).unwrap().is_watertight());
+    // The stud's tip region is solid; the cut end is gone.
+    assert!(inside_mesh(&t.part.stl, [12.0 + 2.0, -1.0, 5.6]), "no side stud");
+    assert!(t.part.bbox_mm.1[0] < 27.1, "right end not cut: {:?}", t.part.bbox_mm);
+    assert!(t.part.bbox_mm.0[1] < -1.0, "stud missing from the box: {:?}", t.part.bbox_mm);
 }

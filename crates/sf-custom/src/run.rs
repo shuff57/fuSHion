@@ -479,34 +479,40 @@ pub(crate) fn finish_with(
     let state = s
         .world_state()
         .map_err(|e| CustomError::Export(e.to_string()))?;
-    let stl = solidcraft_io::export(
-        &state,
-        &[],
-        solidcraft_io::Format::StlBinary,
-        "fushion-custom",
-    )
-    .map_err(|e| CustomError::Export(e.to_string()))?;
-    let three_mf = if want_3mf {
-        solidcraft_io::export(
+    use solidcraft_io::{Format, MeshQuality};
+    let export = |format, quality| {
+        solidcraft_io::export_with_quality(
             &state,
             &[],
-            solidcraft_io::Format::ThreeMf,
+            format,
             "fushion-custom",
+            &Default::default(),
+            quality,
         )
-        .map_err(|e| CustomError::Export(e.to_string()))?
-    } else {
-        Vec::new()
+        .map_err(|e| CustomError::Export(e.to_string()))
     };
-
-    let mesh = analyze_stl(&stl)?;
+    let mut quality = MeshQuality::Standard;
+    let mut stl = export(Format::StlBinary, quality)?;
+    let mut mesh = analyze_stl(&stl)?;
+    let volume_error = |mesh_volume: f64| (mesh_volume - m.volume).abs() / m.volume;
+    // The exporter scales chord tolerance by the whole part's size. On a long,
+    // thin stem the standard mesh can undercount the small round cross-section.
+    // Refine the tessellation before rejecting the part; keep the same checks.
+    for finer in [MeshQuality::Fine, MeshQuality::Finest] {
+        if volume_error(mesh.volume_mm3) <= MESH_VOLUME_TOL {
+            break;
+        }
+        quality = finer;
+        stl = export(Format::StlBinary, quality)?;
+        mesh = analyze_stl(&stl)?;
+    }
     if !mesh.is_watertight() {
         return Err(CustomError::Export(format!(
             "the STL is not watertight: {} open, {} non-manifold and {} misoriented edges",
             mesh.open_edges, mesh.non_manifold_edges, mesh.misoriented_edges
         )));
     }
-    let rel = (mesh.volume_mm3 - m.volume) / m.volume;
-    if rel.abs() > MESH_VOLUME_TOL {
+    if volume_error(mesh.volume_mm3) > MESH_VOLUME_TOL {
         return Err(CustomError::Export(format!(
             "the STL encloses {:.3} mm³ but the solid is {:.3} mm³",
             mesh.volume_mm3, m.volume
@@ -522,6 +528,11 @@ pub(crate) fn finish_with(
     if let Some(why) = bbox_off(mesh.bbox_mm, m.bbox, BBOX_TOL_MM.max(0.002 * size)) {
         return Err(CustomError::Export(format!("STL {why}")));
     }
+    let three_mf = if want_3mf {
+        export(Format::ThreeMf, quality)?
+    } else {
+        Vec::new()
+    };
     Ok(CustomPart {
         stl,
         three_mf,

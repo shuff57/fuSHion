@@ -82,3 +82,7 @@ Modifications: the C++ sources were translated to Rust and restructured (arena
 topology, typed ids, error values instead of status codes, explicit kernel
 state instead of a global context). Each ported Rust file names the upstream
 file(s) it derives from in its header.
+
+Filament colours (crates/sf-core/data/filaments.csv) come from FilamentColors.xyz
+(https://filamentcolors.xyz), licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/). Refresh with scripts/refresh_filaments.py.

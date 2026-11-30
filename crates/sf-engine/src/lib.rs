@@ -2,6 +2,7 @@
 
 pub mod curves;
 pub mod details;
+pub mod faces;
 pub mod bouquet;
 pub mod pack;
 pub mod physics;
@@ -69,7 +70,11 @@ fn build_at(
     res: Option<u32>,
     repair_rounds: u32,
 ) -> Result<(Compiled, pack::Packed)> {
-    let c = compile(spec, &opts.palette, &CompileOptions { resolution: res, image })?;
+    // A curved print build cuts bricks back to the true surface, so it fills partly covered
+    // cells too (thin points survive); the budget search (no repair) counts parts the plain way.
+    let curves = opts.print && opts.curves && repair_rounds > 0;
+    let fill = curves.then_some(sf_spec::CURVE_FILL);
+    let c = compile(spec, &opts.palette, &CompileOptions { resolution: res, image, fill })?;
     details::check_designs(&c.details, &opts.details)?;
     if let Some(b) = &c.bouquet {
         bouquet::check_designs(b, &opts.details)?;
@@ -87,6 +92,7 @@ fn build_at(
             compiled: p.compiled,
             unavailable: Vec::new(),
             warnings: p.warnings,
+            sources: p.sources,
         };
         return Ok((c, packed));
     }
@@ -98,6 +104,12 @@ fn build_at(
         for d in print_pack::unsupported_details(&p.placements) {
             p.warnings.push(format!("detail {d} has no stud under its base and will fall off"));
         }
+    }
+    if !c.faces.is_empty() {
+        p.warnings.push(format!(
+            "{} face plate(s) left off: face plates are printed and plug onto printed side studs, so they need print mode",
+            c.faces.len()
+        ));
     }
     if let Some(b) = &c.bouquet {
         match bouquet::plan_hub(b, &opts.details, &p.placements, &bouquet::hub_id(&p.placements), repair_rounds == 0) {
@@ -163,12 +175,14 @@ pub fn build(spec: &Spec, opts: &BuildOptions, image: Option<&image::RgbaImage>)
         steps: Vec::new(),
         printable: opts.print,
         meshes: std::mem::take(&mut packed.meshes),
+        details: std::mem::take(&mut packed.sources),
         ..Default::default()
     };
     details::attach_designs(&mut model, &opts.details);
     let stems = compiled.bouquet.as_ref().and_then(|b| bouquet::attach(&mut model, b, &opts.details, &opts.palette));
     let analysis = analyze(&model);
     model.steps = steps::order_steps(&model, &analysis);
+    faces::faces_last(&mut model);
     bouquet::hub_last(&mut model);
     let mut report = Report::new(&model, &analysis, &opts.palette, opts.availability.as_ref());
     if let Some((summary, warnings)) = stems {
@@ -216,6 +230,7 @@ pub fn build(spec: &Spec, opts: &BuildOptions, image: Option<&image::RgbaImage>)
 pub fn reanalyze(model: &mut Model, palette: &Palette, availability: &dyn Availability) -> (Analysis, Report) {
     let analysis = analyze(model);
     model.steps = steps::order_steps(model, &analysis);
+    faces::faces_last(model);
     let report = Report::new(model, &analysis, palette, availability);
     (analysis, report)
 }
@@ -265,6 +280,9 @@ pub struct PrintSummary {
     /// parts, or one per design without a kit).
     pub stems: usize,
     pub stem_parts: usize,
+    /// Face plates hung on side studs, and the side studs holding them.
+    pub face_plates: usize,
+    pub side_studs: usize,
     /// Details with no stud under their base, as "printed flower head D001 at (x, y, z)".
     pub unsupported_details: Vec<String>,
     /// Body bricks whose exposed surface follows the true shape.
@@ -285,8 +303,10 @@ impl PrintSummary {
         let mut designs = std::collections::BTreeSet::new();
         for p in ps {
             match p.custom.as_deref().map(|c| &c.kind) {
+                Some(CustomKind::Detail { .. }) if p.is_face_plate() => s.face_plates += 1,
                 Some(CustomKind::Brick) => {
                     s.bricks += 1;
+                    s.side_studs += p.custom.as_ref().map_or(0, |c| c.side_studs.len());
                     ids.insert(p.part.clone());
                     if let Some(t) = p.custom.as_ref().and_then(|c| c.trim.as_ref()) {
                         s.curved += 1;
@@ -303,11 +323,12 @@ impl PrintSummary {
                 None => {}
             }
         }
-        if s.bricks + s.details == 0 {
+        if s.bricks + s.details + s.face_plates == 0 {
             return None;
         }
         let kitless = ps
             .iter()
+            .filter(|p| !p.is_face_plate())
             .filter(|p| matches!(p.custom.as_deref().map(|c| &c.kind), Some(CustomKind::Detail { mesh, .. }) if !model.kits.contains_key(mesh)))
             .count();
         s.stems = model.stems.len();
@@ -315,14 +336,18 @@ impl PrintSummary {
             .stems
             .iter()
             .flat_map(|st| st.head.iter().chain(&st.branch_heads).chain(&st.leaves))
-            .map(|a| model.kits.get(&a.design).map_or(1, |k| k.parts.iter().map(|p| p.copies.len()).sum::<usize>()))
+            .map(|a| {
+                model.kits.get(&a.design).map_or(1, |k| {
+                    k.parts.iter().filter(|p| a.bar.is_none() || !p.has_socket_base()).map(|p| p.copies.len()).sum()
+                })
+            })
             .sum();
-        s.total = s.bricks + s.kit_parts + kitless + s.stems + s.stem_parts;
+        s.total = s.bricks + s.kit_parts + kitless + s.stems + s.stem_parts + s.face_plates;
         s.unique_bricks = ids.len();
         s.detail_designs = designs.len();
         let held: std::collections::HashSet<usize> = a.connections.iter().map(|&(_, b, _)| b).collect();
         for (i, p) in ps.iter().enumerate() {
-            if details::is_detail(p) && p.origin.y > 0 && !held.contains(&i) {
+            if details::is_detail(p) && !p.is_face_plate() && p.origin.y > 0 && !held.contains(&i) {
                 s.unsupported_details.push(format!("{} at ({}, {}, {})", p.name(), p.origin.x, p.origin.y, p.origin.z));
             }
         }
@@ -535,6 +560,13 @@ impl Report {
                 p.detail_designs,
                 if p.detail_designs == 1 { "" } else { "s" }
             );
+            if p.face_plates > 0 {
+                let _ = writeln!(
+                    s,
+                    "Face plates: {} printed flat, plugged onto {} side studs on the body's front (the last step)",
+                    p.face_plates, p.side_studs
+                );
+            }
             if p.curved > 0 {
                 let _ = writeln!(
                     s,

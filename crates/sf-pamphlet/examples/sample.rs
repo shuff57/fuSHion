@@ -11,8 +11,9 @@ fn main() -> anyhow::Result<()> {
     let opts = PamphletOptions {
         print_settings: vec![
             "0.4 mm nozzle, 0.2 mm layers with a 0.2 mm first layer.".into(),
-            "PETG if you have it (PLA fins may take a set). Print studs up.".into(),
+            "PLA or PETG. Print studs up.".into(),
         ],
+        filaments: Some(sf_core::filament::FilamentPrefs::default()),
         ..Default::default()
     };
     let t = std::time::Instant::now();

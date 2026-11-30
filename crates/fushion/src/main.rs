@@ -3,7 +3,9 @@
 //! With no subcommand, opens the desktop app.
 
 mod gui;
+mod leaf_sprout;
 mod mcp;
+mod plate_export;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -23,6 +25,9 @@ enum Backend {
     Api,
     /// Your Claude Code CLI (your Claude subscription).
     ClaudeCode,
+    /// Your Codex CLI (your ChatGPT subscription): GPT Sol at high effort unless
+    /// FUSHION_CODEX_MODEL / FUSHION_CODEX_EFFORT say otherwise.
+    Codex,
 }
 
 #[derive(Subcommand)]
@@ -40,6 +45,9 @@ enum Cmd {
         image: PathBuf,
         #[arg(long)]
         budget: Option<u32>,
+        /// Figure height in mm for designs drawn in Blender (default 165).
+        #[arg(long)]
+        height: Option<u32>,
         /// Extra instructions, e.g. "make it a relief".
         #[arg(long, default_value = "")]
         prompt: String,
@@ -47,6 +55,29 @@ enum Cmd {
         backend: Backend,
         #[arg(long)]
         session: Option<PathBuf>,
+    },
+    /// Render a shape spec before laying out any bricks.
+    Preview {
+        spec: PathBuf,
+        #[arg(long)]
+        image: Option<PathBuf>,
+        #[arg(long)]
+        session: PathBuf,
+    },
+    /// Pack the saved design preview into curved printable bricks.
+    Brickify {
+        #[arg(long)]
+        session: PathBuf,
+    },
+    /// Redraw a session's render sheet (and its unlit front, `render_flat.png`).
+    Rerender {
+        #[arg(long)]
+        session: PathBuf,
+    },
+    /// Match an existing print build's brick colours to its picture without repacking.
+    RefineColours {
+        #[arg(long)]
+        session: PathBuf,
     },
     /// Build a spec file and render it (no Claude).
     Build {
@@ -75,7 +106,7 @@ enum Cmd {
         #[arg(long)]
         session: Option<PathBuf>,
     },
-    /// Make a custom 3D-printable part (STL + 3MF) with fused studs, e.g.
+    /// Make a custom 3D-printable part (STL + 3MF) with split-fit connectors, e.g.
     /// `fushion custom '{"kind":"slope45","w":2,"d":3,"plates":3}' --out parts`.
     Custom {
         /// The part as JSON: kind box | slope45 | curve | footprint (see `fushion guide`).
@@ -84,7 +115,7 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, default_value = "custom-part")]
         name: String,
-        /// Accepted and ignored: every custom part now has fused studs.
+        /// Accepted and ignored: every custom part has X2 split studs.
         #[arg(long, hide = true)]
         compliant_stud: bool,
     },
@@ -103,7 +134,7 @@ fn main() -> Result<()> {
         Cmd::Gui { session, screenshot } => gui::run_with(gui::GuiOptions { session, screenshot }),
         Cmd::Custom { shape, out, name, compliant_stud } => {
             if compliant_stud {
-                eprintln!("note: --compliant-stud is no longer needed; every custom part has fused studs");
+                eprintln!("note: --compliant-stud is no longer needed; every custom part has X2 split studs");
             }
             let shape: serde_json::Value = serde_json::from_str(&shape).context("the shape must be JSON")?;
             let made = sf_agent::custom::make_part(&shape, compliant_stud, &out, &name)?;
@@ -118,6 +149,35 @@ fn main() -> Result<()> {
             let dir = session.unwrap_or_else(new_session_dir);
             let s = Session::open(&dir)?;
             mcp::serve(s)
+        }
+        Cmd::Preview { spec, image, session } => {
+            let mut s = Session::open(&session)?;
+            if let Some(img) = image {
+                s.set_image(&img)?;
+            }
+            let text = std::fs::read_to_string(&spec).with_context(|| format!("reading {}", spec.display()))?;
+            s.preview_spec(&text)?;
+            println!("Preview: {}", s.preview_png_path().display());
+            Ok(())
+        }
+        Cmd::Rerender { session } => {
+            let s = Session::open(&session)?;
+            s.render_sheet()?;
+            println!("Render: {}", session.join("render.png").display());
+            Ok(())
+        }
+        Cmd::RefineColours { session } => {
+            let changed = Session::open(&session)?.refine_brick_colours()?;
+            println!("Recoloured {changed} printed body bricks");
+            println!("Render: {}", session.join("render.png").display());
+            Ok(())
+        }
+        Cmd::Brickify { session } => {
+            let mut s = Session::open(&session)?;
+            let out = s.brickify_preview()?;
+            println!("{}", out.report_text);
+            println!("Render: {}", session.join("render.png").display());
+            Ok(())
         }
         Cmd::Build { spec, image, budget, session } => {
             let dir = session.unwrap_or_else(new_session_dir);
@@ -135,11 +195,14 @@ fn main() -> Result<()> {
             println!("Render: {}", dir.join("render.png").display());
             Ok(())
         }
-        Cmd::Design { image, budget, prompt, backend, session } => {
+        Cmd::Design { image, budget, height, prompt, backend, session } => {
             let dir = session.unwrap_or_else(new_session_dir);
             let mut s = Session::open(&dir)?;
             s.set_image(&image)?;
             s.set_budget(budget)?;
+            if let Some(h) = height {
+                s.set_height(h)?;
+            }
             let text = match backend {
                 Backend::Api => {
                     let cfg = claude_api::ClaudeConfig::from_env()?;
@@ -153,7 +216,11 @@ fn main() -> Result<()> {
                 }
                 Backend::ClaudeCode => {
                     let exe = std::env::current_exe()?;
-                    claude_code::run_turn(&s, &exe, &prompt)?
+                    claude_code::run_turn(&s, &exe, &prompt, false)?
+                }
+                Backend::Codex => {
+                    let exe = std::env::current_exe()?;
+                    sf_agent::codex::run_turn(&s, &exe, &prompt, false)?
                 }
             };
             println!("{text}");

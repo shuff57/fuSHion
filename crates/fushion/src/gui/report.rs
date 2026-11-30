@@ -57,6 +57,7 @@ impl App {
             .show(ui, |ui| {
                 self.edit_section(ui);
                 self.report_section(ui);
+                self.filaments_section(ui);
                 self.printed_gallery(ui);
                 self.export_section(ui);
             });
@@ -396,10 +397,60 @@ impl App {
         ui.label(RichText::new(what).small().weak());
         ui.add_space(2.0);
         let busy = self.export_task.is_some();
-        let label = if busy { "Exporting…" } else { "Export to folder…" };
-        if ui.add_enabled(has_model && !busy, egui::Button::new(label)).clicked()
-            && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        {
+        let can_export = has_model && !busy && !self.brickifying && self.busy.is_none();
+        let label = if busy {
+            "Exporting…"
+        } else if self.source_tex.is_some() {
+            "Compare with source…"
+        } else {
+            "Export to folder…"
+        };
+        let pressed = ui.add_enabled(can_export, egui::Button::new(label)).clicked();
+        if pressed && self.source_tex.is_some() && let Some(model) = &s.model {
+            let view = if model.mode == sf_core::ModelMode::Relief {
+                sf_render::View::Top
+            } else {
+                sf_render::View::Front
+            };
+            let pixels = sf_render::render_view(
+                model, &s.palette, &s.meshes, view, &sf_render::RenderOptions::default(),
+            );
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [pixels.width() as usize, pixels.height() as usize], pixels.as_raw(),
+            );
+            self.export_review = Some(ui.ctx().load_texture(
+                "Final assembly export review", image, egui::TextureOptions::LINEAR,
+            ));
+        }
+        let mut confirmed = pressed && self.source_tex.is_none();
+        if let (Some(source), Some(build)) = (&self.source_tex, &self.export_review) {
+            let mut open = true;
+            egui::Window::new("Compare before export")
+                .open(&mut open)
+                .default_width(615.0)
+                .show(ui.ctx(), |ui| {
+                    let side = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(1.0);
+                    ui.horizontal_top(|ui| {
+                        for (label, texture) in [("Source image", source), ("Packed assembly", build)] {
+                            ui.vertical(|ui| {
+                                ui.label(label);
+                                let size = texture.size_vec2();
+                                ui.image((texture.id(), size * (side / size.x.max(size.y))));
+                            });
+                        }
+                    });
+                    if let Some(report) = &s.report {
+                        for warning in report.warnings.iter().filter(|w| w.starts_with("Misplaced detail")) {
+                            ui.label(RichText::new(warning).color(ERROR));
+                        }
+                    }
+                    confirmed = ui.add_enabled(can_export, egui::Button::new("Export to folder…")).clicked();
+                });
+            if !open || confirmed {
+                self.export_review = None;
+            }
+        }
+        if confirmed && let Some(dir) = rfd::FileDialog::new().pick_folder() {
             match s.export_job() {
                 Ok(job) => {
                     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));

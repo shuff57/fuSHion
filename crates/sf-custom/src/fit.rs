@@ -340,6 +340,11 @@ fn studs(shape: &CustomShape, p: &StudProfile) -> Result<Vec<Stud>> {
     let rs = p.stud_diameter / 2.0;
     Ok(match p.stud_style {
         StudStyle::Solid => all.iter().map(|&c| Stud::round(centre(c), rs)).collect(),
+        // A flared stud meets a tube or wall with its flare.
+        StudStyle::Flared { .. } => {
+            let rf = p.stud_style.outer_radius(p.stud_diameter);
+            all.iter().map(|&c| Stud::round(centre(c), rf)).collect()
+        }
         StudStyle::SlantV2 { .. } => {
             let lobe = Lobe::new(p)?;
             slant::layout(&cells, &all)?

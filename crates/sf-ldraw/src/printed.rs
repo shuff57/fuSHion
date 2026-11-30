@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 const STUD_R: f32 = 6.0;
 const STUD_H: f32 = 4.0;
 const STUD_SEGMENTS: usize = 16;
+/// A side stud's length out of its wall (1.6 mm) and its bore's radius (1.6 mm), LDU.
+const SIDE_STUD_H: f32 = 4.0;
+const SIDE_BORE_R: f32 = 4.0;
 /// Half width of the waist joining two fused studs (a real waist is 1.39 mm of a 4.8 mm
 /// stud, about 0.3 of its diameter).
 const WAIST_HALF: f32 = 1.8;
@@ -102,7 +105,7 @@ pub fn custom_mesh(def: &CustomDef) -> PartMesh {
         }
     }
 
-    // Studs, as fused units.
+    // Studs, by unit.
     let units: Vec<Vec<(i32, i32)>> = if def.units.is_empty() {
         let studs: Vec<(i32, i32)> = def.studs.iter().map(|&(x, z)| (x as i32, z as i32)).collect();
         stud_layout(&studs, sx > sz, |_, _| None).0
@@ -115,11 +118,54 @@ pub fn custom_mesh(def: &CustomDef) -> PartMesh {
             let (cx, cz) = centre(c);
             stud(&mut m, cx, cz);
         }
-        for w in unit.windows(2) {
-            waist(&mut m, centre(w[0]), centre(w[1]));
+        // Fused studs are joined by a waist; round (X2) studs stand apart.
+        if !sf_core::print::ROUND_STUDS {
+            for w in unit.windows(2) {
+                waist(&mut m, centre(w[0]), centre(w[1]));
+            }
         }
     }
+    // Side studs on the walls (face plates plug onto them).
+    for st in &def.side_studs {
+        let (cx, cz) = centre((st.cell.0 as i32, st.cell.1 as i32));
+        let (nx, nz) = st.face.normal();
+        let (nx, nz) = (nx as f32, nz as f32);
+        let base = [cx + nx * 10.0, st.below_top_mm * 2.5, cz + nz * 10.0];
+        side_stud(&mut m, base, [nx, 0.0, nz]);
+    }
     m
+}
+
+/// A hollow side stud standing out of a wall at `base` along `n` (horizontal, unit): a ring
+/// [`SIDE_STUD_H`] long with its bore showing at the tip.
+fn side_stud(m: &mut PartMesh, base: V, n: V) {
+    // Two directions across the axis: up (−y is up, either works) and sideways.
+    let u = [0.0, 1.0, 0.0];
+    let v = cross(n, u);
+    let at = |r: f32, a: f32, t: f32| {
+        let (c, s) = (a.cos(), a.sin());
+        [
+            base[0] + n[0] * t + r * (u[0] * c + v[0] * s),
+            base[1] + n[1] * t + r * (u[1] * c + v[1] * s),
+            base[2] + n[2] * t + r * (u[2] * c + v[2] * s),
+        ]
+    };
+    let bore = SIDE_BORE_R;
+    for k in 0..STUD_SEGMENTS {
+        let a0 = k as f32 / STUD_SEGMENTS as f32 * std::f32::consts::TAU;
+        let a1 = (k + 1) as f32 / STUD_SEGMENTS as f32 * std::f32::consts::TAU;
+        let am = (a0 + a1) / 2.0;
+        let out = sub(at(1.0, am, 0.0), base);
+        // Outside.
+        quad_out(m, at(STUD_R, a0, 0.0), at(STUD_R, a1, 0.0), at(STUD_R, a1, SIDE_STUD_H), at(STUD_R, a0, SIDE_STUD_H), out);
+        // Tip ring.
+        quad_out(m, at(bore, a0, SIDE_STUD_H), at(bore, a1, SIDE_STUD_H), at(STUD_R, a1, SIDE_STUD_H), at(STUD_R, a0, SIDE_STUD_H), n);
+        // Bore wall, facing the axis, and its floor.
+        let inward = [-out[0], -out[1], -out[2]];
+        quad_out(m, at(bore, a0, SIDE_STUD_H), at(bore, a1, SIDE_STUD_H), at(bore, a1, 0.0), at(bore, a0, 0.0), inward);
+        tri_out(m, at(0.0, 0.0, 0.0), at(bore, a0, 0.0), at(bore, a1, 0.0), n);
+        m.edges.push([at(STUD_R, a0, SIDE_STUD_H), at(STUD_R, a1, SIDE_STUD_H)]);
+    }
 }
 
 fn stud(m: &mut PartMesh, cx: f32, cz: f32) {
@@ -162,6 +208,24 @@ fn waist(m: &mut PartMesh, a: (f32, f32), b: (f32, f32)) {
 /// The display mesh of a detail part: [`smooth_mesh`] with a 35° crease.
 pub fn detail_mesh(d: &DetailMesh) -> PartMesh {
     smooth_mesh(d, CREASE_DEG)
+}
+
+/// Shade the display-only engraving strips dark without outlining their individual triangles.
+pub(crate) fn engraved_face_mesh(d: &DetailMesh, marking_start: usize) -> PartMesh {
+    let split = d.indices.as_chunks::<3>().0.iter().position(|tri| {
+        tri.iter().all(|&i| i as usize >= marking_start)
+    }).map(|i| i * 3).unwrap_or(d.indices.len());
+    let base = DetailMesh {
+        positions: d.positions.clone(),
+        indices: d.indices[..split].to_vec(),
+    };
+    let mut mesh = detail_mesh(&base);
+    for tri in d.indices[split..].as_chunks::<3>().0 {
+        if let [Some(a), Some(b), Some(c)] = tri.map(|i| d.positions.get(i as usize)) {
+            mesh.push_tri(*a, *b, *c, 0); // LDraw black, as a preview of the recessed line.
+        }
+    }
+    mesh
 }
 
 /// The display mesh of a trimmed (curved) printed brick from its approximate surface mesh:
@@ -387,6 +451,9 @@ pub fn brick_key(def: &CustomDef) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&def.cells, def.plates, &def.studs, &def.units).hash(&mut h);
+    for s in &def.side_studs {
+        (s.cell, s.face, s.below_top_mm.to_bits()).hash(&mut h);
+    }
     format!("printed-brick:{:016x}", h.finish())
 }
 
@@ -416,6 +483,8 @@ mod tests {
 
     fn l_brick() -> CustomDef {
         CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: "B001".into(),
             kind: CustomKind::Brick,
             colors: Default::default(),
@@ -445,6 +514,23 @@ mod tests {
         let up = m.normals.iter().filter(|n| n[1] < -0.99).count();
         assert!(up > 0);
         assert!(!m.edges.is_empty());
+    }
+
+    #[test]
+    fn side_studs_stand_out_of_their_walls_and_change_the_key() {
+        let plain = l_brick();
+        let mut with = l_brick();
+        with.side_studs.push(sf_core::SideStud { cell: (1, 0), face: sf_core::Face::Front, below_top_mm: 4.0 });
+        assert_ne!(brick_key(&plain), brick_key(&with));
+        let m = custom_mesh(&with);
+        let (lo, hi) = m.bounds().unwrap();
+        // The front wall is at z = −20; the stud stands 4 LDU out of it, 6 LDU round its axis
+        // at 10 LDU under the top, over cell (1, 0)'s centre (x = 0).
+        assert!((lo[2] + 24.0).abs() < 1e-4, "{lo:?}");
+        assert!((hi[2] - 20.0).abs() < 1e-4);
+        let tip: Vec<&[f32; 3]> = m.positions.iter().filter(|p| (p[2] + 24.0).abs() < 1e-4).collect();
+        assert!(tip.iter().all(|p| p[0].abs() <= 6.0 + 1e-4 && (p[1] - 10.0).abs() <= 6.0 + 1e-4));
+        assert!(m.positions.len() > custom_mesh(&plain).positions.len());
     }
 
     #[test]

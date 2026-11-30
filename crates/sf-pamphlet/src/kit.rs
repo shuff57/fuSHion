@@ -6,6 +6,7 @@ use image::RgbaImage;
 use sf_core::{ColorId, CustomKind, Kit, KitPart, Model, Palette, Placement};
 use sf_ldraw::MeshLibrary;
 use sf_render::{RenderOptions, View, kit_role_colors, render_kit_exploded, render_kit_part, render_kit_step};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// One sub-build: every use of a kit design with the same colours.
@@ -25,12 +26,33 @@ pub struct SubBuild {
     pub uses: Vec<usize>,
     /// Stems (indices into `Model::stems`) carrying it as a head or leaf, once per use.
     pub stem_uses: Vec<usize>,
+    /// This use clips onto a bar, without the kit's socket bases.
+    pub on_bar: bool,
 }
 
 impl SubBuild {
     /// How many to build.
     pub fn count(&self) -> usize {
         self.uses.len() + self.stem_uses.len()
+    }
+
+    /// Kit steps and copies for this sub-build, keeping indices into the original kit.
+    pub fn assembly<'a>(&self, model: &'a Model) -> Cow<'a, Kit> {
+        let kit = &model.kits[&self.design];
+        if !self.on_bar {
+            return Cow::Borrowed(kit);
+        }
+        let mut assembly = kit.clone();
+        for part in &mut assembly.parts {
+            if part.has_socket_base() {
+                part.copies.clear();
+            }
+        }
+        assembly.steps.retain_mut(|step| {
+            step.parts.retain(|&(pi, _)| !assembly.parts[pi].copies.is_empty());
+            !step.parts.is_empty()
+        });
+        Cow::Owned(assembly)
     }
 
     /// Key used for the parts-list entry and step callouts of the finished detail.
@@ -52,9 +74,9 @@ pub fn kit_of<'a>(model: &'a Model, p: &'a Placement) -> Option<(&'a str, &'a Ki
 pub fn sub_builds(model: &Model, steps: &[Vec<usize>], palette: &Palette) -> Vec<SubBuild> {
     let mut out: Vec<SubBuild> = Vec::new();
     let empty = BTreeMap::new();
-    let mut add = |design: &str, kit: &Kit, label: &str, main: ColorId, overrides: &BTreeMap<String, ColorId>, use_: Result<usize, usize>| {
+    let mut add = |design: &str, kit: &Kit, label: &str, main: ColorId, overrides: &BTreeMap<String, ColorId>, use_: Result<usize, usize>, on_bar: bool| {
         let colors = kit_role_colors(kit, main, overrides, palette);
-        let i = match out.iter().position(|s| s.design == design && s.colors == colors && s.main == main) {
+        let i = match out.iter().position(|s| s.design == design && s.colors == colors && s.main == main && s.on_bar == on_bar) {
             Some(i) => i,
             None => {
                 let part_colors = kit.parts.iter().map(|part| colors.get(&part.role).copied().unwrap_or(main)).collect();
@@ -66,6 +88,7 @@ pub fn sub_builds(model: &Model, steps: &[Vec<usize>], palette: &Palette) -> Vec
                     part_colors,
                     uses: Vec::new(),
                     stem_uses: Vec::new(),
+                    on_bar,
                 });
                 out.len() - 1
             }
@@ -79,12 +102,12 @@ pub fn sub_builds(model: &Model, steps: &[Vec<usize>], palette: &Palette) -> Vec
         let Some(p) = model.placements.get(i) else { continue };
         let Some((design, kit, label)) = kit_of(model, p) else { continue };
         let overrides = p.custom.as_deref().map(|d| &d.colors).unwrap_or(&empty);
-        add(design, kit, label, p.color, overrides, Ok(i));
+        add(design, kit, label, p.color, overrides, Ok(i), false);
     }
     for (si, sp) in model.stems.iter().enumerate() {
         for a in crate::stem::attachments(sp) {
             if let Some((design, kit)) = model.kits.get_key_value(&a.design) {
-                add(design, kit, &crate::stem::humanize(design), a.color, &a.colors, Err(si));
+                add(design, kit, &crate::stem::humanize(design), a.color, &a.colors, Err(si), a.bar.is_some());
             }
         }
     }
@@ -95,7 +118,7 @@ pub fn sub_builds(model: &Model, steps: &[Vec<usize>], palette: &Palette) -> Vec
 pub fn of_attach(subs: &[SubBuild], model: &Model, a: &sf_core::StemAttach, palette: &Palette) -> Option<usize> {
     let kit = model.kits.get(&a.design)?;
     let colors = kit_role_colors(kit, a.color, &a.colors, palette);
-    subs.iter().position(|s| s.design == a.design && s.main == a.color && s.colors == colors)
+    subs.iter().position(|s| s.design == a.design && s.main == a.color && s.colors == colors && s.on_bar == a.bar.is_some())
 }
 
 /// How far the exploded picture pulls pieces apart (1.0 doubles every distance).
@@ -162,6 +185,24 @@ mod tests {
         let subs2 = sub_builds(&m2, &steps, &Palette::builtin());
         assert_eq!(subs2.len(), 1);
         assert_eq!(subs2[0].uses.len(), 2);
+    }
+
+    #[test]
+    fn bar_clipped_kit_omits_its_socket_base() {
+        let mut m = crate::sample::bouquet_model();
+        let kit = m.kits.get_mut("rose").unwrap();
+        kit.parts[0].source.source = serde_json::json!({"kit_part": {"base": [[0, 0], [1, 0]]}});
+        let leaf = m.stems.iter_mut().find_map(|stem| stem.leaves.first_mut()).unwrap();
+        leaf.design = "rose".into();
+        let palette = Palette::builtin();
+        let subs = sub_builds(&m, &crate::steps_of(&m), &palette);
+        let clipped = subs.iter().find(|s| s.on_bar).expect("clipped kit sub-build");
+        let parts = clipped.assembly(&m);
+        assert!(parts.parts[0].copies.is_empty());
+        assert!(parts.parts.iter().skip(1).all(|p| !p.copies.is_empty()));
+        assert!(parts.steps.iter().flat_map(|step| &step.parts).all(|&(pi, _)| pi != 0));
+        let head = subs.iter().find(|s| !s.on_bar).expect("ordinary kit sub-build");
+        assert!(!head.assembly(&m).parts[0].copies.is_empty());
     }
 
     #[test]

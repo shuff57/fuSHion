@@ -34,12 +34,12 @@ use std::collections::{HashMap, HashSet};
 pub const MESH_STEP: f64 = 1.6;
 /// How far protect slabs reach past a face (at least a wall), mm.
 const REACH: f64 = 1.6;
-/// Thickness of the flat top kept under a part above (the top is 1.4 mm), mm.
+/// Thickness of the flat top kept under a part above (the top is 1.25 mm), mm.
 const TOP_KEEP: f64 = 1.6;
 /// Height above the top kept for studs, mm.
 const STUD_ROOM: f64 = 2.5;
 /// The printed top's thickness: the socket hollow reaches up to `H - TOP`, mm.
-const TOP: f64 = 1.4;
+const TOP: f64 = 1.25;
 /// A side wall plus the outside clearance, mm: the hollow starts this far inside an outer face.
 const WALL: f64 = 1.3;
 /// How high the socket hollow is protected: a stud's height (1.8 mm) plus clearance. Above
@@ -372,6 +372,35 @@ fn column_frame(cols: &HashSet<(i32, i32)>, x: i32, z: i32) -> [f64; 8] {
     let (x0, y0) = (8.0 * x as f64, 8.0 * z as f64);
     [x0, x0 + 8.0, y0, y0 + 8.0, ext(-1, 0), ext(1, 0), ext(0, -1), ext(0, 1)]
 }
+
+/// Protect boxes for a brick's side studs (face plates hang on them), brick frame: the
+/// stud's footprint on its wall, grown by [`SIDE_KEEP_MARGIN`], from the stud's tip in through
+/// the wall, so a brick cut to a curve keeps a flat patch under each stud.
+pub fn side_stud_boxes(def: &CustomDef) -> Vec<TrimBox> {
+    use sf_core::face::{SIDE_STUD_HEIGHT, SIDE_STUD_RADIUS};
+    let h = 3.2 * f64::from(def.plates);
+    let r = SIDE_STUD_RADIUS + SIDE_KEEP_MARGIN;
+    def.side_studs
+        .iter()
+        .map(|s| {
+            let (nx, ny) = s.face.normal();
+            let (cx, cy) = (8.0 * f64::from(s.cell.0) + 4.0, 8.0 * f64::from(s.cell.1) + 4.0);
+            let z = h - f64::from(s.below_top_mm);
+            // Along the normal: from inside the wall (and its lining) out past the stud's tip.
+            let (a, b) = (4.0 - SIDE_INWARD, 4.0 + SIDE_STUD_HEIGHT + 0.3);
+            let (u0, u1) = if nx + ny > 0 { (a, b) } else { (-b, -a) };
+            let (x0, x1, y0, y1) =
+                if nx != 0 { (cx + u0, cx + u1, cy - r, cy + r) } else { (cx - r, cx + r, cy + u0, cy + u1) };
+            TrimBox { min: [x0, y0, (z - r).max(0.0)], max: [x1, y1, (z + r).min(h)] }
+        })
+        .collect()
+}
+
+/// How far a side stud's protect box reaches past the stud, mm.
+const SIDE_KEEP_MARGIN: f64 = 1.0;
+/// How far into the brick from its outer face a side stud's protect box reaches (the wall,
+/// its lining and the bore's mouth), mm.
+const SIDE_INWARD: f64 = 2.8;
 
 fn local_cols(p: &Placement) -> HashSet<(i32, i32)> {
     p.custom.as_deref().map(|d| d.cells.iter().map(|&(x, z)| (x as i32, z as i32)).collect()).unwrap_or_default()
@@ -773,7 +802,8 @@ fn quality(verts: &[[f64; 3]], tris: &[[u32; 3]], field: &Field) -> (usize, usiz
 /// a brick face meeting the curved surface keeps its sharp crease, so neighbouring bricks
 /// meet without notches. One quad per crossed edge, so the mesh is closed.
 struct Dual<'a> {
-    field: &'a Field<'a>,
+    field: &'a dyn Fn([f64; 3]) -> f64,
+    origin: [f64; 3],
     step: f64,
     n: [usize; 3],
     values: Vec<f64>,
@@ -784,14 +814,10 @@ struct Dual<'a> {
 }
 
 impl<'a> Dual<'a> {
-    fn new(field: &'a Field<'a>, size: [u8; 2], h: f64, step: f64) -> Self {
-        let n = [
-            (8.0 * size[0] as f64 / step).round() as usize + 2,
-            (8.0 * size[1] as f64 / step).round() as usize + 2,
-            (h / step).round() as usize + 2,
-        ];
+    fn new(field: &'a dyn Fn([f64; 3]) -> f64, origin: [f64; 3], n: [usize; 3], step: f64) -> Self {
         Dual {
             field,
+            origin,
             step,
             n,
             values: vec![f64::NAN; n[0] * n[1] * n[2]],
@@ -806,13 +832,13 @@ impl<'a> Dual<'a> {
     }
 
     fn pos(&self, s: [usize; 3]) -> [f64; 3] {
-        s.map(|v| (v as f64 - 0.5) * self.step)
+        std::array::from_fn(|k| self.origin[k] + (s[k] as f64 - 0.5) * self.step)
     }
 
     fn value(&mut self, s: [usize; 3]) -> f64 {
         let i = self.idx(s);
         if self.values[i].is_nan() {
-            self.values[i] = self.field.eval(self.pos(s));
+            self.values[i] = (self.field)(self.pos(s));
         }
         self.values[i]
     }
@@ -823,7 +849,7 @@ impl<'a> Dual<'a> {
             let (mut a, mut b) = (p, p);
             a[k] += e;
             b[k] -= e;
-            self.field.eval(a) - self.field.eval(b)
+            (self.field)(a) - (self.field)(b)
         });
         let l = len3(g);
         if l < 1e-12 { [0.0; 3] } else { g.map(|v| v / l) }
@@ -850,7 +876,7 @@ impl<'a> Dual<'a> {
         let at = |u: f64| [0, 1, 2].map(|k| pa[k] + (pb[k] - pa[k]) * u);
         for _ in 0..10 {
             let mid = (lo + hi) / 2.0;
-            if (self.field.eval(at(mid)) < 0.0) == (va < 0.0) { lo = mid } else { hi = mid }
+            if ((self.field)(at(mid)) < 0.0) == (va < 0.0) { lo = mid } else { hi = mid }
         }
         let p = at((lo + hi) / 2.0);
         let c = (p, self.normal(p));
@@ -964,6 +990,34 @@ impl<'a> Dual<'a> {
     }
 }
 
+/// Tessellate the continuous shape before packing bricks. Vertices are in the
+/// model's print frame (millimetres, Z up).
+pub fn preview_mesh(solid: &Solid) -> Option<(DetailMesh, Vec<[f32; 3]>)> {
+    let (lo, hi) = solid.bounds()?;
+    let extent: [f64; 3] = std::array::from_fn(|k| hi[k] - lo[k]);
+    // Bound work even for large specs. The preview is independent of the brick grid.
+    let step = (extent.into_iter().fold(0.0_f64, f64::max) / 144.0).max(0.35);
+    let dims = extent.map(|v| (v / step).ceil() as usize + 2);
+    let field = |p| solid.sd(p);
+    let dual = Dual::new(&field, lo, dims, step);
+    let (positions, faces) = dual.contour();
+    let normals = positions.iter().map(|&p| {
+        let g = std::array::from_fn(|k| {
+            let (mut a, mut b) = (p, p);
+            a[k] += 0.02;
+            b[k] -= 0.02;
+            field(a) - field(b)
+        });
+        let length = len3(g).max(1e-12);
+        g.map(|v| (v / length) as f32)
+    }).collect();
+    let mesh = DetailMesh {
+        positions: positions.into_iter().map(|p| p.map(|v| v as f32)).collect(),
+        indices: faces.into_iter().flatten().collect(),
+    };
+    Some((mesh, normals))
+}
+
 /// Solves `a·x = r` for a 3 × 3 system, `None` if singular.
 fn solve3(a: &[[f64; 3]; 3], r: [f64; 3]) -> Option<[f64; 3]> {
     let d = det(a);
@@ -987,7 +1041,8 @@ pub fn trimmed_mesh(def: &CustomDef, trim: &Trim) -> TrimmedMesh {
     let h = 3.2 * def.plates as f64;
     let field = Field { trim, cols, h };
     let step = MESH_STEP;
-    let (mut verts, mut tris) = Dual::new(&field, [sx, sz], h, step).contour();
+    let n = [8.0 * f64::from(sx), 8.0 * f64::from(sz), h].map(|v| (v / step).round() as usize + 2);
+    let (mut verts, mut tris) = Dual::new(&|p| field.eval(p), [0.0; 3], n, step).contour();
     collapse_slivers(&verts, &mut tris, step / 2.0);
     simplify(&mut verts, &mut tris, step);
     // Overhangs, on the trimmed solid alone.
@@ -1359,7 +1414,7 @@ mod tests {
         let shape_grid = sf_spec::compile(
             &Spec::from_json(SNOWMAN).unwrap(),
             &sf_core::Palette::builtin(),
-            &sf_spec::CompileOptions { resolution: Some(20), image: None },
+            &sf_spec::CompileOptions { resolution: Some(20), image: None, fill: Some(sf_spec::CURVE_FILL) },
         )
         .unwrap()
         .grid;

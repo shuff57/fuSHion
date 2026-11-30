@@ -29,6 +29,7 @@ pub struct ClaudeConfig {
     pub effort: String,
     /// Maximum `build_model` calls per turn.
     pub max_builds: u32,
+    pub preview_only: bool,
 }
 
 /// Where the API key may be stored (mode 600). `ANTHROPIC_API_KEY` wins.
@@ -46,7 +47,7 @@ impl ClaudeConfig {
                 .filter(|s| !s.is_empty())
                 .context("no Anthropic API key: set ANTHROPIC_API_KEY or save one in the app's settings")?,
         };
-        Ok(Self { api_key: key, model: DEFAULT_MODEL.into(), effort: "high".into(), max_builds: 5 })
+        Ok(Self { api_key: key, model: DEFAULT_MODEL.into(), effort: "high".into(), max_builds: 5, preview_only: false })
     }
 }
 
@@ -72,7 +73,7 @@ pub fn system_prompt() -> String {
 pub fn system_prompt_with(max_builds: u32) -> String {
     format!(
         "You are fuSHion's designer. You turn a picture into a buildable model made of \
-LEGO-compatible bricks. You work by writing a shape spec and calling `build_model`; the engine \
+LEGO-compatible bricks. First use `preview_model` with the shape spec to review the smooth sculpture's silhouette and proportions. Unless the user asks to stop at the preview, then call `build_model`; the engine \
 places every brick, checks that the model holds together, and shows you six rendered views \
 (front, right, back, left, top, iso, in that order, left to right then top to bottom; reliefs show only top and iso).\n\n\
 Compare each render with the source picture and fix the spec until the model clearly reads as \
@@ -89,6 +90,11 @@ as you can. A cut flower or a bouquet goes on printed stems with the spec's `bou
 stem (each design suggests its own stem style, like LEGO's: a forked daisy sprig, brown lavender sprigs, a \
 snapdragon stalk with buds, a grass fan), lean the stems out in a fan, size heads to the bouquet (about 6-8 \
 studs across in a bouquet 30 studs wide), and never build stems or flowers on brick columns.\n\n\
+Faces, masks, leaf faces and emblems on a figure's front are not painted into bricks: draw each as a face \
+plate in the spec's `faces` (an outline on the front plane; closed eyes, veins and mouths as its `lines`; \
+layer 1 for plates that overlap others), which the engine hangs on side studs. Character figures from flat \
+art should be shallow, about 2 studs (16 mm) deep, with a flat front for the plates (see the guide's \
+\"Face plates\" section).\n\n\
 Detail templates and their parameters (mm, degrees; base in studs):\n{}\n\n\
 Use at most {} builds per request, then \
 reply with two or three plain sentences: what you built, what you changed last, and anything the \
@@ -100,8 +106,8 @@ starting over.\n\n{}",
     )
 }
 
-fn tools() -> Value {
-    json!([{
+fn tools(preview_only: bool) -> Value {
+    let mut tools = json!([{
         "name": "design_detail",
         "description": "Design a printed detail part with SolidCraft (a flower head, petal, leaf, fern, stem, eye dome, beak or horn, round plate, or your own SolidCraft commands). It is checked, saved under `name`, and returned with a picture from four sides (iso, front, right, top). Place it with the spec's `details`.",
         "input_schema": {
@@ -115,6 +121,14 @@ fn tools() -> Value {
             "required": ["name", "design"]
         }
     }, {
+        "name": "preview_model",
+        "description": "Save a shape spec and see the continuous sculpture before packing bricks. Review printed details and bouquets at build time.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"spec": {"type": "object"}},
+            "required": ["spec"]
+        }
+    }, {
         "name": "build_model",
         "description": "Compile a fuSHion shape spec into real parts, check the structure, and return the report plus a six-view render sheet (front, right, back, left, top, iso). Call it with the complete spec every time.",
         "input_schema": {
@@ -124,7 +138,11 @@ fn tools() -> Value {
             },
             "required": ["spec"]
         }
-    }])
+    }]);
+    if preview_only {
+        tools.as_array_mut().expect("tool list").retain(|tool| tool["name"] != "build_model");
+    }
+    tools
 }
 
 pub struct Conversation {
@@ -304,7 +322,7 @@ fn run_turn_inner(
             "max_tokens": 16000,
             "system": [{"type": "text", "text": system_prompt_with(cfg.max_builds), "cache_control": {"type": "ephemeral"}}],
             "cache_control": {"type": "ephemeral"},
-            "tools": tools(),
+            "tools": tools(cfg.preview_only),
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": cfg.effort},
             "fallbacks": "default",
@@ -377,7 +395,16 @@ fn run_turn_inner(
                 }
                 continue;
             }
-            if b["name"] != "build_model" {
+            if b["name"] == "preview_model" {
+                match session.preview_spec(&b["input"]["spec"].to_string()) {
+                    Ok(png) => results.push(json!({"type": "tool_result", "tool_use_id": id, "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(&png)}}
+                    ]})),
+                    Err(e) => results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": format!("{e:#}")})),
+                }
+                continue;
+            }
+            if b["name"] != "build_model" || cfg.preview_only {
                 results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true,
                     "content": format!("unknown tool {}", b["name"])}));
                 continue;

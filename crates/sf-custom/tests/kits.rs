@@ -24,7 +24,18 @@ fn check(name: &str) -> Detail {
             0.3
         };
         assert_eq!(p.supports, overhang_area(&pr.stl, above) > SUPPORT_AREA_MM2, "{name}/{}", p.key);
-        // The mesh (LDU) spans the print's box (mm × 2.5), give or take the display decimation.
+        // The preview retains the print's oriented surface, including narrow petals and clips.
+        let mut edges = std::collections::HashMap::new();
+        for &[a, b, c] in p.mesh.indices.as_chunks::<3>().0 {
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                *edges.entry((from, to)).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            edges.iter().all(|(&(a, b), &count)| count == 1 && edges.get(&(b, a)) == Some(&1)),
+            "{name}/{}: preview surface has open or inconsistent edges", p.key
+        );
+        // The indexed preview (LDU) spans the print's box (mm × 2.5).
         let (lo, hi) = pr.bbox_mm;
         let ext: Vec<f64> = (0..3).map(|i| (hi[i] - lo[i]) * 2.5).collect();
         let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);

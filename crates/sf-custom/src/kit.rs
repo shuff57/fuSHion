@@ -19,8 +19,8 @@
 //! point** (a clip's centre at its foot, a peg's tip, a socket base's corner).
 
 use crate::detail::{
-    BASE_HEIGHT, DISPLAY_TRIANGLES, OCCUPY_TOL, SUPPORT_AREA_MM2, arc3, build_on_base, closed, cmd,
-    decimate, line, overhang_area, p3, r6, sketch_on, sketch_xy, stl_to_ldu,
+    BASE_HEIGHT, OCCUPY_TOL, SUPPORT_AREA_MM2, arc3, build_on_base, closed, cmd,
+    line, overhang_area, p3, r6, sketch_on, sketch_xy, stl_to_ldu,
 };
 use crate::run::{finish, measure, run_step};
 use crate::shape::P2;
@@ -731,17 +731,9 @@ pub(crate) fn build_kit(name: &str, label: &str, def: KitDef, source: Value) -> 
         f64::from(sj) * p.pitch + d * 4.0,
         top,
     ];
-    // Meshes: each part about its connection point, cut to its share of the budget.
-    // Display meshes: the part on the base up to 6000 triangles, every other part its share
-    // of 30 000 (1500 to 5000), so an assembled flower stays under about 35 000.
-    let loose: usize = def
-        .parts
-        .iter()
-        .filter(|p| p.base.is_none())
-        .map(|p| p.copies.len())
-        .sum();
-    let based_budget = 6000.min(DISPLAY_TRIANGLES);
-    let loose_budget = (30_000 / loose.max(1)).clamp(1500, 5000);
+    // Keep the validated indexed surface of each unique part. Grid clustering can
+    // collapse opposite faces of thin petals and leave holes in the displayed surface.
+    // Each copy references this same part mesh.
     let mut kit_parts = Vec::new();
     let mut overhangs = Vec::new();
     let mut assembled = DetailMesh::default();
@@ -751,14 +743,6 @@ pub(crate) fn build_kit(name: &str, label: &str, def: KitDef, source: Value) -> 
             let l = to_ldu([v[0] - c[0], v[1] - c[1], v[2] - c[2]]);
             [l[0] as f32, l[1] as f32, l[2] as f32]
         })?;
-        let mesh = decimate(
-            &mesh,
-            if pd.base.is_some() {
-                based_budget
-            } else {
-                loose_budget
-            },
-        );
         // Overhang above the bed (a based part: above its socket's ceiling, whose bridges
         // print like any plate's).
         let above = if pd.base.is_some() {

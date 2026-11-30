@@ -11,6 +11,7 @@
 //!
 //! See [`GUIDE`] for the text given to Claude.
 
+mod faces;
 mod geom;
 mod relief;
 
@@ -18,6 +19,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use sf_core::{Cell, ColorId, Fill, ModelMode, Palette, VoxelGrid};
 
+pub use faces::{FaceDotSpec, FaceLineSpec, FacePlateSpec, Facing, GridFace, GridFaceDot, GridFaceLine};
 pub use geom::{Axis, Geom, Plane};
 
 /// The guide shown to Claude (also served by the MCP server).
@@ -86,6 +88,10 @@ pub struct Spec {
     /// leaves clipped along it (see [`Bouquet`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bouquet: Option<Bouquet>,
+    /// Face plates (a face, a mask, leaf faces, an emblem) printed flat and plugged onto
+    /// side studs on the front of the body (print mode). See [`FacePlateSpec`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<FacePlateSpec>,
     /// Free-form notes Claude keeps between rounds (ignored by the compiler).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -394,11 +400,40 @@ pub struct Compiled {
     /// The spec's `add` and `subtract` primitives in spec order, in grid-mm (empty for
     /// reliefs). `paint` adds nothing and is left out.
     pub surface: Vec<SurfaceShape>,
+    preview_primitives: std::sync::Arc<[geom::Prim]>,
     /// The spec's bouquet, in the model's LDU frame.
     pub bouquet: Option<GridBouquet>,
+    /// The spec's face plates, in grid-mm on the front plane.
+    pub faces: Vec<GridFace>,
 }
 
 impl Compiled {
+    /// Resolve a point's colour before voxelization. The point is in grid-mm, Y up.
+    pub fn preview_color(&self, point: [f64; 3]) -> Option<ColorId> {
+        let GridMap::Shapes { origin, ups, upp, shift } = self.map else { return None };
+        let grid = [point[0] / 8.0, point[1] / 3.2, point[2] / 8.0];
+        let units = [ups, upp, ups];
+        let world = std::array::from_fn(|k| origin[k] + (grid[k] as f32 - shift[k] as f32) * units[k]);
+        let mut color = None;
+        for p in self.preview_primitives.iter() {
+            if p.contains(world) {
+                match p.op {
+                    Op::Add => color = Some(p.color),
+                    Op::Subtract => color = None,
+                    Op::Paint if color.is_some() => color = Some(p.color),
+                    Op::Paint => {}
+                }
+            }
+        }
+        color.or_else(|| {
+            let [x, y, z] = grid.map(|v| v.floor() as i32);
+            match self.grid.get(Cell::new(x, y, z)) {
+                Fill::Solid(c) => Some(c),
+                _ => None,
+            }
+        })
+    }
+
     pub fn sample_mask(&self, c: Cell) -> u32 {
         if !self.grid.in_bounds(c) {
             return 0;
@@ -419,7 +454,15 @@ pub struct CompileOptions<'a> {
     pub resolution: Option<u32>,
     /// The source image, for `relief` specs with `"source": "image"`.
     pub image: Option<&'a image::RgbaImage>,
+    /// How many of a cell's [`SAMPLES`] must be inside the shapes to fill it (default: half).
+    /// Curved print builds use [`CURVE_FILL`]: their bricks are cut back to the true surface,
+    /// so filling a cell the shape only partly covers keeps thin points (horns, arm tips)
+    /// that a half-full rule drops.
+    pub fill: Option<u32>,
 }
+
+/// Samples of a cell a curved build needs inside the shapes to fill it (of [`SAMPLES`]).
+pub const CURVE_FILL: u32 = 4;
 
 /// Compile a spec into a voxel grid.
 pub fn compile(spec: &Spec, palette: &Palette, opts: &CompileOptions) -> Result<Compiled> {
@@ -441,7 +484,7 @@ pub fn compile(spec: &Spec, palette: &Palette, opts: &CompileOptions) -> Result<
             .flat_map(|b| std::iter::once(b.hub).chain(b.stems.iter().map(|s| s.tip)))
             .filter(|p| p.iter().all(|v| v.is_finite()))
             .collect();
-        let (c, p) = compile_shapes(&spec.shapes, palette, res, default_color, &mut warnings, &extra)?;
+        let (c, p) = compile_shapes(&spec.shapes, palette, res, default_color, &mut warnings, &extra, opts.fill)?;
         prims = p;
         c
     };
@@ -525,6 +568,7 @@ pub fn compile(spec: &Spec, palette: &Palette, opts: &CompileOptions) -> Result<
         }
         out.bouquet = Some(GridBouquet { hub: to_ldu(&out.map, b.hub), stems, default_color });
     }
+    out.faces = faces::compile(&spec.faces, &out.map, palette, default_color, &mut warnings)?;
     if let GridMap::Shapes { origin, ups, upp, shift } = &out.map {
         // spec → grid-mm: uniform scale 8 / ups (a plate is 0.4 studs both ways).
         let s = 8.0 / *ups as f64;
@@ -545,6 +589,7 @@ pub fn compile(spec: &Spec, palette: &Palette, opts: &CompileOptions) -> Result<
             out.surface.push(SurfaceShape { op, kind: g.kind, m, t, aabb });
         }
     }
+    out.preview_primitives = prims.into();
     out.grid.mark_interior();
     out.warnings = warnings;
     Ok(out)
@@ -553,6 +598,12 @@ pub fn compile(spec: &Spec, palette: &Palette, opts: &CompileOptions) -> Result<
 pub(crate) fn resolve_color(palette: &Palette, name: &str, warnings: &mut Vec<String>) -> ColorId {
     match palette.resolve(name) {
         Some(c) => c,
+        // A colour of the full list that this palette left out (too rare as bricks): its nearest.
+        None if let Some(near) = Palette::builtin().resolve(name).and_then(|c| Palette::builtin().get(c).map(|e| e.rgb)).and_then(|rgb| palette.nearest(rgb)) => {
+            let used = palette.get(near).map(|c| c.name.clone()).unwrap_or_default();
+            warnings.push(format!("colour `{name}` is rare as bricks; used the nearest common colour, {used}."));
+            near
+        }
         None => {
             warnings.push(format!("unknown colour `{name}`; used Light Bluish Gray. Use a palette name or #RRGGBB."));
             sf_core::color::FILLER
@@ -567,6 +618,7 @@ fn compile_shapes(
     default_color: ColorId,
     warnings: &mut Vec<String>,
     extra: &[[f32; 3]],
+    fill: Option<u32>,
 ) -> Result<(Compiled, Vec<geom::Prim>)> {
     let prims = geom::flatten(shapes, palette, default_color, warnings)?;
     let Some((mut lo, mut hi)) = geom::bounds(&prims) else {
@@ -603,6 +655,7 @@ fn compile_shapes(
     let mut cover = vec![0u8; n];
     let idx = |x: i32, y: i32, z: i32| ((y * dims[2] + z) * dims[0] + x) as usize;
     let half = (SAMPLES / 2) as u32;
+    let fill = fill.unwrap_or(half).clamp(1, SAMPLES as u32);
 
     for p in &prims {
         let (plo, phi) = p.aabb();
@@ -674,7 +727,7 @@ fn compile_shapes(
                             touched += 1;
                         }
                         Op::Paint => {
-                            if masks[i].count_ones() >= half {
+                            if masks[i].count_ones() >= fill.min(half) {
                                 colors[i] = p.color;
                                 touched += 1;
                             }
@@ -712,7 +765,7 @@ fn compile_shapes(
         for z in 0..dims[2] {
             for x in 0..dims[0] {
                 let i = idx(x, y, z);
-                if masks[i].count_ones() >= half {
+                if masks[i].count_ones() >= fill {
                     grid.set(Cell::new(x, y, z), Fill::Solid(colors[i]));
                 }
             }
@@ -726,7 +779,9 @@ fn compile_shapes(
         map: GridMap::Shapes { origin, ups, upp, shift: [0; 3] },
         details: Vec::new(),
         surface: Vec::new(),
+        preview_primitives: Default::default(),
         bouquet: None,
+        faces: Vec::new(),
     };
     crop(&mut out);
     Ok((out, prims))
@@ -810,7 +865,7 @@ mod tests {
     #[test]
     fn box_fills_expected_cells() {
         let s = spec(r#"{"shapes":[{"shape":"box","center":[0,0,0],"size":[4,2,2],"color":"Red"}]}"#);
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(4), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(4), image: None, fill: None }).unwrap();
         // 4 units → 4 studs; 2 units high → 2 studs → 5 plates; 2 deep → 2 studs.
         assert_eq!(c.grid.dims, [4, 5, 2]);
         assert_eq!(c.grid.count_filled(), 40);
@@ -820,7 +875,7 @@ mod tests {
     #[test]
     fn sphere_is_round_and_hollow_inside_marked() {
         let s = spec(r#"{"shapes":[{"shape":"ellipsoid","center":[0,5,0],"size":[10,10,10],"color":"Orange"}]}"#);
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None, fill: None }).unwrap();
         assert_eq!(c.grid.dims[0], 10);
         assert!(c.grid.get(Cell::new(0, 0, 0)) == Fill::Empty, "corner should be empty");
         assert_eq!(c.grid.get(Cell::new(5, 12, 5)), Fill::Interior);
@@ -835,7 +890,7 @@ mod tests {
             {"shape":"ellipsoid","center":[2,2,-3],"size":[0.6,0.6,0.6],"color":"Black","op":"paint"}
         ]}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(6), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(6), image: None, fill: None }).unwrap();
         // Hole in the front face centre.
         assert_eq!(c.grid.get(Cell::new(3, 7, 0)), Fill::Empty);
         // Small painted eye survives thanks to dilation.
@@ -852,7 +907,7 @@ mod tests {
             {"shape":"group","at":[0,1,0],"children":[{"shape":"box","center":[0,0.5,0],"size":[2,1,2],"color":"Blue"}]}
         ]}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(8), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(8), image: None, fill: None }).unwrap();
         let reds: Vec<_> = c.grid.filled().filter(|(_, f)| *f == Fill::Solid(4)).map(|(c, _)| c.x).collect();
         assert!(reds.contains(&0) && reds.contains(&7), "mirrored copy missing: {reds:?}");
         assert!(c.grid.filled().any(|(_, f)| f == Fill::Solid(1)));
@@ -864,7 +919,7 @@ mod tests {
             r#"{"shapes":[{"shape":"box","center":[0,0,0],"size":[10,10,10]},
             {"id":"speck","shape":"box","center":[5.3,0,0],"size":[0.6,0.6,0.6],"color":"Red"}]}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None, fill: None }).unwrap();
         assert!(c.warnings.iter().any(|w| w.contains("speck")), "{:?}", c.warnings);
         // A tiny add still shows as at least one cell.
         assert!(c.grid.filled().any(|(_, f)| f == Fill::Solid(4)), "tiny shape vanished");
@@ -876,7 +931,7 @@ mod tests {
             r#"{"shapes":[{"shape":"box","center":[0,0,0],"size":[2,2,2],"color":"Red"}],
             "base":{"color":"Green","margin":1,"plates":1}}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(2), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(2), image: None, fill: None }).unwrap();
         assert_eq!(c.grid.dims[0], 4);
         assert_eq!(c.grid.get(Cell::new(0, 0, 0)), Fill::Solid(2));
         assert_eq!(c.grid.get(Cell::new(1, 1, 1)), Fill::Solid(4));
@@ -885,7 +940,7 @@ mod tests {
     #[test]
     fn hostile_sizes_are_capped_not_fatal() {
         let p = Palette::builtin();
-        let opts = CompileOptions { resolution: Some(8), image: None };
+        let opts = CompileOptions { resolution: Some(8), image: None, fill: None };
         for json in [
             r#"{"shapes":[{"shape":"box","center":[0,0,0],"size":[2,2,2]}],"base":{"margin":100000,"plates":4294967295}}"#,
             r#"{"mode":"relief","relief":{"rows":["ab"],"legend":{"a":"Red","b":"Blue"},"base_plates":4294967295}}"#,
@@ -908,7 +963,7 @@ mod tests {
             "base":{"margin":1,"plates":1},
             "details":[{"design":"flower","at":[0,2,0],"turn":5,"color":"Yellow","colors":{"centre":"Orange"}}]}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(4), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(4), image: None, fill: None }).unwrap();
         assert_eq!(c.details.len(), 1);
         let d = &c.details[0];
         assert_eq!(d.turn, 1);
@@ -936,7 +991,7 @@ mod tests {
                  "leaves":[{"design":"leaf","at":1.5,"side":90}]},
                 {"tip":[3,10,-2],"color":"Green"}]}}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(12), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(12), image: None, fill: None }).unwrap();
         let b = c.bouquet.as_ref().unwrap();
         assert_eq!(b.stems.len(), 2);
         // 12 units tall at 12 studs: 1 unit = 1 stud = 20 LDU across, 2.5 plates = 20 LDU up.
@@ -968,7 +1023,7 @@ mod tests {
         let StyleSpec::Custom(g) = &st[1].style else { panic!("a written-out style") };
         assert!(!g.head_on_tip && g.branches.len() == 1 && g.diameter == sf_core::stem::STEM_D);
         assert!(matches!(st[1].tip_shape, Some(sf_core::StemTip::Blade { .. })));
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(12), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(12), image: None, fill: None }).unwrap();
         let b = c.bouquet.unwrap();
         assert!(b.stems[0].style.is_none() && b.stems[1].style.as_ref().is_some_and(|g| g.name == "grass"));
         assert!(Spec::from_json(r#"{"shapes":[{"shape":"box","center":[0,0,0],"size":[1,1,1]}],"bouquet":{"hub":[0,0,0],"stems":[{"tip":[0,5,0],"style":"fancy"}]}}"#).is_err());
@@ -983,7 +1038,7 @@ mod tests {
             r#"{"shapes":[{"shape":"box","center":[0,2,0],"size":[4,4,4]}],
             "bouquet":{"hub":[0,4,0],"stems":[{"tip":[0,10,0]},{"tip":[1,10,0],"bend":0,"leaves":[]}]}}"#,
         );
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: Some(10), image: None, fill: None }).unwrap();
         let st = &c.bouquet.unwrap().stems;
         assert_eq!((st[0].bend, st[0].leaves.is_none()), (None, true));
         assert_eq!((st[1].bend, st[1].leaves.as_ref().map(Vec::len)), (Some(0.0), Some(0)));

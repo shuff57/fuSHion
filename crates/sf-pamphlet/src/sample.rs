@@ -4,6 +4,8 @@ use sf_core::{Cell, CustomDef, CustomKind, DetailMesh, DetailSource, Kit, KitPar
 
 fn brick(id: &str, cells: Vec<(u8, u8)>, plates: u8) -> CustomDef {
     CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: id.to_string(),
         kind: CustomKind::Brick,
         studs: cells.clone(),
@@ -65,6 +67,8 @@ pub fn sample_model() -> Model {
     box_mesh(&mut flower, 56.0, 36.0, -18.0, -10.0);
     m.meshes.insert("flower_head".into(), flower);
     let head = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: "D001".into(),
         kind: CustomKind::Detail { mesh: "flower_head".into(), name: "flower head".into() },
         colors: Default::default(),
@@ -82,6 +86,8 @@ pub fn sample_model() -> Model {
     m.meshes.insert("rose".into(), assembled_mesh(&kit));
     m.kits.insert("rose".into(), kit);
     let rose = |id: &str, colors: &[(&str, u16)]| CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: id.into(),
         kind: CustomKind::Detail { mesh: "rose".into(), name: "rose".into() },
         cells: vec![(0, 0), (1, 0)],
@@ -203,6 +209,8 @@ pub fn bouquet_model() -> Model {
         },
     );
     let hub = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: "D010".into(),
         kind: CustomKind::Detail { mesh: "hub".into(), name: "hub".into() },
         cells: cells.clone(),

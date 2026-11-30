@@ -56,6 +56,9 @@ pub struct PamphletOptions {
     pub max_kinds_half_page: usize,
     /// Stems plugged into the hub per main step. Default 1.
     pub stems_per_step: usize,
+    /// A "Filaments" page after "What to print": the closest real filaments for each
+    /// printed colour under these preferences (see `sf_core::filament`). `None`: no page.
+    pub filaments: Option<sf_core::filament::FilamentPrefs>,
 }
 
 impl Default for PamphletOptions {
@@ -69,6 +72,7 @@ impl Default for PamphletOptions {
             jpeg_quality: 85,
             max_kinds_half_page: 5,
             stems_per_step: 1,
+            filaments: None,
         }
     }
 }
@@ -184,6 +188,9 @@ pub fn pamphlet_bytes(model: &Model, palette: &Palette, meshes: &MeshLibrary, op
     b.cover(model, &info, seq.len())?;
     b.before_you_build(&info);
     b.parts_pages(&entries, true);
+    if let Some(prefs) = &opts.filaments {
+        b.filaments_page(&entries, prefs);
+    }
     b.parts_pages(&entries, false);
     let pages = b.step_pages(model, &steps, &seq, &entries, &keys, &subs, &groups)?;
     info.sub_build_pages = pages.sub_builds;
@@ -385,7 +392,7 @@ impl Builder<'_> {
 
         // Kits: the finished detail per sub-build, and every piece in every colour.
         let kr = KitRenderer { palette, meshes, size };
-        let whole: Vec<RgbaImage> = parallel_map(subs, |sb| square(&kr.assembled(&model.kits[&sb.design], &sb.colors)));
+        let whole: Vec<RgbaImage> = parallel_map(subs, |sb| square(&kr.assembled(&sb.assembly(model), &sb.colors)));
         for ((g, sb), img) in subs.iter().enumerate().zip(whole) {
             let thumb = self.add(&img)?;
             let key = (sb.key(g), sb.main);
@@ -399,6 +406,9 @@ impl Builder<'_> {
         for sb in subs {
             let kit = &model.kits[&sb.design];
             for (pi, part) in kit.parts.iter().enumerate() {
+                if sb.on_bar && part.has_socket_base() {
+                    continue;
+                }
                 let key = (format!("{}/{}", sb.design, part.key), sb.part_colors[pi]);
                 pieces.entry(key).or_insert_with(|| (sb.design.clone(), pi, 0, sb.label.clone())).2 += part.copies.len() * sb.count();
             }
@@ -589,9 +599,9 @@ impl Builder<'_> {
                 11.0,
                 Font::Regular,
                 INK,
-                "Printed bricks have fused studs: pairs and triples of studs joined by a narrow waist, with a springy fin \
-                 at each end that grips the brick on top. Press every brick on firmly until it sits flat. A brick never \
-                 ends between two fused studs, so if one won't seat, check its position against the picture.",
+                "Printed bricks have hollow studs split into four springy fingers, and split tubes underneath that \
+                 spring round the studs below (one-stud-wide bricks grip with thickened walls). Press every brick on \
+                 firmly until it sits flat; if one won't seat, check its position against the picture.",
             ) + 4.0;
             let num = if numbers {
                 "Every printed part has its number (for example B017) stamped underneath. Find it in the parts list and \
@@ -686,6 +696,144 @@ impl Builder<'_> {
         let page = self.doc.pages.last_mut().expect("page");
         page.stroke_rect(MARGIN, y + 2.0, 10.0, 10.0, 0.9, INK);
         page.text(MARGIN + 18.0, y + 11.0, 11.0, Font::Regular, INK, "Tick each part in the parts list as you print or find it.");
+    }
+
+    /// "Filaments": for each printed colour, biggest first, the hand-picked filament or the
+    /// closest ones from the preferred brands, each with its swatch and how close it is.
+    fn filaments_page(&mut self, entries: &BTreeMap<(String, ColorId), Entry>, prefs: &sf_core::filament::FilamentPrefs) {
+        use sf_core::filament::{ATTRIBUTION, Match, WantedColour, plan_spools, suggest};
+        let mut parts: BTreeMap<ColorId, usize> = BTreeMap::new();
+        for e in entries.values().filter(|e| !matches!(e.kind, Kind::Catalog | Kind::Kit | Kind::StemBuild)) {
+            *parts.entry(e.color).or_default() += e.count;
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let mut colours: Vec<(ColorId, usize)> = parts.into_iter().collect();
+        colours.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
+        let palette = self.palette;
+        let brands = if prefs.brands.is_empty() {
+            "any brand".to_string()
+        } else {
+            prefs.brands.iter().cloned().collect::<Vec<_>>().join(", ")
+        };
+        // The spools to buy: similar colours share one.
+        let wanted: Vec<WantedColour> = colours
+            .iter()
+            .map(|&(c, n)| WantedColour { name: palette.name(c), rgb: palette.rgb(c), amount: n as f64 })
+            .collect();
+        let plan = plan_spools(&wanted, prefs);
+        let sub = format!(
+            "Buy {} spool{} to print all {} colours ({brands}).",
+            plan.spools.len(),
+            if plan.spools.len() == 1 { "" } else { "s" },
+            colours.len()
+        );
+        const ROW_H: f32 = 78.0;
+        const SPOOL_H: f32 = 46.0;
+        let bottom = PAGE_H - 60.0;
+        let mut y = {
+            let page = self.new_page();
+            Self::heading(page, "Filaments", &sub)
+        };
+        for (k, sp) in plan.spools.iter().enumerate() {
+            if y + SPOOL_H > bottom {
+                let page = self.new_page();
+                y = Self::heading(page, "Filaments (continued)", "");
+            }
+            let page = self.doc.pages.last_mut().expect("page");
+            let f = sp.filament;
+            page.text(MARGIN, y + 20.0, 12.0, Font::Bold, MUTED, &format!("{}", k + 1));
+            page.fill_rect(MARGIN + 16.0, y + 4.0, 26.0, 26.0, f.rgb);
+            page.stroke_rect(MARGIN + 16.0, y + 4.0, 26.0, 26.0, 0.5, MUTED);
+            let w = 200.0;
+            page.text(MARGIN + 50.0, y + 14.0, 10.5, Font::Bold, INK, &pdf::fit(&format!("{} {}", f.brand, f.name), Font::Bold, 10.5, w));
+            page.text(MARGIN + 50.0, y + 27.0, 8.0, Font::Regular, MUTED, &pdf::fit(&f.material, Font::Regular, 8.0, w));
+            // The model colours it prints, each with a chip.
+            let mut x = MARGIN + 262.0;
+            page.text(x, y + 10.0, 7.5, Font::Regular, MUTED, "Prints");
+            let mut cy = y + 15.0;
+            for (name, d) in &sp.colours {
+                let label = format!("{name} (dE {d:.1})");
+                let lw = pdf::text_width(&label, Font::Regular, 8.0) + 16.0;
+                if x + lw > PAGE_W - MARGIN {
+                    x = MARGIN + 262.0;
+                    cy += 12.0;
+                }
+                let rgb = colours.iter().find(|c| palette.name(c.0) == *name).map_or([128, 128, 128], |c| palette.rgb(c.0));
+                page.fill_rect(x, cy + 1.0, 8.0, 8.0, rgb);
+                page.stroke_rect(x, cy + 1.0, 8.0, 8.0, 0.4, MUTED);
+                page.text(x + 11.0, cy + 8.5, 8.0, Font::Regular, INK, &label);
+                x += lw + 6.0;
+            }
+            page.line(MARGIN, y + SPOOL_H - 4.0, PAGE_W - MARGIN, y + SPOOL_H - 4.0, 0.25, RULE);
+            y += SPOOL_H;
+        }
+        // Then the closest filaments for each colour, to choose differently.
+        if y + 40.0 + ROW_H > bottom {
+            let page = self.new_page();
+            y = Self::heading(page, "Filaments (continued)", "");
+        } else {
+            y += 10.0;
+        }
+        {
+            let page = self.doc.pages.last_mut().expect("page");
+            page.text(MARGIN, y + 14.0, 12.0, Font::Bold, INK, "Closest filaments for each colour");
+            page.text(MARGIN, y + 28.0, 8.5, Font::Regular, MUTED, "To print a colour in its own spool instead, or from another brand.");
+            y += 36.0;
+        }
+        let cell_w = (PAGE_W - 2.0 * MARGIN - 150.0) / 3.0;
+        for (color, n) in colours {
+            if y + ROW_H > bottom {
+                let page = self.new_page();
+                y = Self::heading(page, "Filaments (continued)", "");
+            }
+            let page = self.doc.pages.last_mut().expect("page");
+            let s = suggest(&palette.name(color), palette.rgb(color), prefs, 3);
+            page.fill_rect(MARGIN, y + 6.0, 30.0, 30.0, s.rgb);
+            page.stroke_rect(MARGIN, y + 6.0, 30.0, 30.0, 0.5, MUTED);
+            let name = pdf::fit(&s.colour, Font::Bold, 11.0, 104.0);
+            page.text(MARGIN + 38.0, y + 18.0, 11.0, Font::Bold, INK, &name);
+            page.text(MARGIN + 38.0, y + 31.0, 8.5, Font::Regular, MUTED, &format!("{n} part{}", if n == 1 { "" } else { "s" }));
+            let mut cells: Vec<(&str, &Match)> = Vec::new();
+            if let Some(p) = &s.picked {
+                cells.push(("PICKED", p));
+            }
+            for m in &s.matches {
+                if cells.len() < 3 && s.picked.as_ref().is_none_or(|p| p.filament.id != m.filament.id) {
+                    cells.push(("", m));
+                }
+            }
+            for (k, (tag, m)) in cells.iter().enumerate() {
+                let x = MARGIN + 150.0 + k as f32 * cell_w;
+                let f = m.filament;
+                page.fill_rect(x, y + 6.0, 16.0, 16.0, f.rgb);
+                page.stroke_rect(x, y + 6.0, 16.0, 16.0, 0.5, MUTED);
+                let w = cell_w - 26.0;
+                page.text(x + 22.0, y + 13.0, 8.5, Font::Bold, INK, &pdf::fit(&f.brand, Font::Bold, 8.5, w));
+                page.text(x + 22.0, y + 24.0, 8.5, Font::Regular, INK, &pdf::fit(&f.name, Font::Regular, 8.5, w));
+                page.text(x + 22.0, y + 35.0, 7.5, Font::Regular, MUTED, &pdf::fit(&f.material, Font::Regular, 7.5, w));
+                let close = format!("dE {:.1} · {}", m.delta_e, m.closeness());
+                page.text(x + 22.0, y + 46.0, 7.5, Font::Regular, MUTED, &close);
+                if !tag.is_empty() {
+                    let tw = pdf::text_width(tag, Font::Bold, 6.5) + 8.0;
+                    page.fill_rect(x, y + 50.0, tw, 10.0, ACCENT);
+                    page.text(x + 4.0, y + 57.5, 6.5, Font::Bold, [255, 255, 255], tag);
+                }
+            }
+            if let Some(a) = &s.any_brand {
+                let note = format!("Closer from another brand: {} {} ({}), dE {:.1}", a.filament.brand, a.filament.name, a.filament.material, a.delta_e);
+                let note = pdf::fit(&note, Font::Regular, 7.5, PAGE_W - 2.0 * MARGIN - 150.0);
+                page.text(MARGIN + 150.0, y + 66.0, 7.5, Font::Regular, MUTED, &note);
+            }
+            page.line(MARGIN, y + ROW_H - 4.0, PAGE_W - MARGIN, y + ROW_H - 4.0, 0.25, RULE);
+            y += ROW_H;
+        }
+        let page = self.doc.pages.last_mut().expect("page");
+        let note = "dE (CIEDE2000) is how different two colours look: under 2 the same, under 5 close, past 10 clearly different. \
+                    Screens and swatches vary; check a sample before buying a whole spool.";
+        let y = page.paragraph(MARGIN, y + 8.0, PAGE_W - 2.0 * MARGIN, 8.0, Font::Regular, MUTED, note);
+        page.text(MARGIN, y + 10.0, 7.0, Font::Regular, MUTED, ATTRIBUTION);
     }
 
     /// "What to print" (printed bricks and details) or "What to buy" (catalog parts).
@@ -900,8 +1048,8 @@ impl Builder<'_> {
         // Sub-build pictures: the exploded kit, then each of its steps.
         let kr = KitRenderer { palette, meshes, size: (size * 3 / 4).max(64) };
         let sub_imgs: Vec<(RgbaImage, Vec<RgbaImage>)> = parallel_map(subs, |sb| {
-            let kit = &model.kits[&sb.design];
-            (kr.exploded(kit, &sb.colors), kr.steps(kit, &sb.colors))
+            let kit = sb.assembly(model);
+            (kr.exploded(&kit, &sb.colors), kr.steps(&kit, &sb.colors))
         });
         let mut sub_imgs: Vec<Option<(RgbaImage, Vec<RgbaImage>)>> = sub_imgs.into_iter().map(Some).collect();
         // Stem build pictures, and the main steps each kind of stem goes in.
@@ -977,6 +1125,12 @@ impl Builder<'_> {
                     }
                     if !pic.holes.is_empty() {
                         lines.push("The hub's holes are numbered in the picture: each stem goes in its own hole.".into());
+                    }
+                    if steps[*k].iter().any(|&i| model.placements[i].is_face_plate()) {
+                        lines.push(
+                            "Plug the face plates onto the side studs on the front: press each plate's sockets straight onto the studs behind it, lower plates first."
+                                .into(),
+                        );
                     }
                 }
                 MainStep::Stems(list) => {
@@ -1246,7 +1400,7 @@ impl Builder<'_> {
         kit_steps: &[RgbaImage],
         entries: &BTreeMap<(String, ColorId), Entry>,
     ) -> Result<()> {
-        let kit = &model.kits[&sb.design];
+        let kit = sb.assembly(model);
         let exploded = self.add(exploded)?;
         let step_ids: Vec<ImageId> = kit_steps.iter().map(|i| self.add(i)).collect::<Result<_>>()?;
         let palette = self.palette;

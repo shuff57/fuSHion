@@ -513,6 +513,9 @@ pub fn build_scene(generation: u64, inp: &SceneInput) -> Scene {
             for att in stem.head.iter().chain(&stem.branch_heads).chain(&stem.leaves) {
                 if let Some(kit) = model.kits.get(&att.design) {
                     for part in &kit.parts {
+                        if att.bar.is_some() && part.has_socket_base() {
+                            continue;
+                        }
                         let (key, mesh) = inp.meshes.detail(&part.mesh);
                         let code = kit.role_color(&part.role, att.color, &att.colors, |n| inp.palette.resolve(n));
                         for copy in &part.copies {

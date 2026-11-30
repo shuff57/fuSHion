@@ -1,4 +1,6 @@
-//! Left panel: picture, budget, backend, Design button, chat.
+//! Left panel: the picture, one action and the conversation. Provider and
+//! model plumbing lives behind Settings so the first screen stays about the
+//! picture.
 
 use super::worker::Backend;
 use super::{ACCENT, App, ChatKind, ERROR, OK};
@@ -52,11 +54,18 @@ impl App {
         });
         ui.add_space(4.0);
 
-        // Picture.
+        // Picture. The frame itself is a drop target, so the commonest way in
+        // has an affordance even after a picture is already set.
         section(ui, "Picture");
         let w = ui.available_width();
         let h = 150.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        let resp = resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(
+                "Click to choose a picture, or drop one anywhere in this window. \
+                 PNG, JPEG and WebP files work.",
+            );
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
         match &self.source_tex {
@@ -73,25 +82,34 @@ impl App {
             }
             None => {
                 painter.text(
-                    rect.center(),
+                    rect.center() - egui::vec2(0.0, 9.0),
                     egui::Align2::CENTER_CENTER,
-                    "Drop or paste a picture here\nor click Open",
-                    egui::FontId::proportional(13.0),
-                    Color32::from_gray(120),
+                    "Drop or paste a picture here",
+                    egui::FontId::proportional(14.0),
+                    Color32::from_gray(150),
+                );
+                painter.text(
+                    rect.center() + egui::vec2(0.0, 10.0),
+                    egui::Align2::CENTER_CENTER,
+                    "or click to choose a file",
+                    egui::FontId::proportional(12.0),
+                    Color32::from_gray(112),
                 );
             }
         }
-        let stroke_col = if resp.hovered() {
-            ACCENT.gamma_multiply(0.6)
+        let border = if resp.hovered() {
+            ACCENT.gamma_multiply(0.7)
         } else {
-            Color32::from_gray(52)
+            Color32::from_gray(62)
         };
-        painter.rect_stroke(
-            rect,
-            6.0,
-            egui::Stroke::new(1.0, stroke_col),
-            egui::StrokeKind::Inside,
-        );
+        dashed_rect(&painter, rect, egui::Stroke::new(1.0, border));
+        if self.source_tex.is_some() {
+            ui.label(
+                RichText::new("Drop or paste a picture to replace it.")
+                    .small()
+                    .weak(),
+            );
+        }
         let open_clicked = resp.clicked();
         ui.add_space(4.0);
         let (open_btn, paste_btn) = ui
@@ -109,124 +127,78 @@ impl App {
         }
         if (open_clicked || open_btn)
             && let Some(p) = rfd::FileDialog::new()
-                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .add_filter("Images (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
         {
             self.set_image(&ctx, &p);
         }
 
-        // Budget.
-        ui.add_space(6.0);
-        section(ui, "Part budget");
-        let busy = self.busy.is_some();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(80.0);
-            let r = ui.add_enabled(
-                !busy,
-                egui::Slider::new(&mut self.budget, 50..=2000)
-                    .logarithmic(true)
-                    .suffix(" parts"),
+        // One primary action: review the matched kit, or build from the picture.
+        ui.add_space(8.0);
+        if self.leaf_sprout_source {
+            ui.label(
+                RichText::new("Matched the Leaf Sprout print kit — 43 pieces and a display base.")
+                    .small()
+                    .weak(),
             );
-            if (r.drag_stopped() || (r.changed() && !r.dragged()))
-                && let Err(e) = self.session_budget_sync()
-            {
-                self.set_status(e, true);
-            }
-        });
-        let r = ui
-            .add_enabled(
-                !busy,
-                egui::Checkbox::new(&mut self.print_mode, "Build for 3D printing"),
-            )
-            .on_hover_text(
-                "On: every brick is designed for its spot and printed, and Claude designs \
-                 shaped details (petals, eyes, beaks) in SolidCraft.\n\
-                 Off: real LEGO parts only, with a BrickLink parts list.",
+            ui.add_space(4.0);
+            let review = ui.add(
+                egui::Button::new(
+                    RichText::new("Review the kit")
+                        .strong()
+                        .color(Color32::from_rgb(25, 20, 12)),
+                )
+                .fill(ACCENT)
+                .min_size(egui::vec2(ui.available_width(), 34.0)),
             );
-        if r.changed()
-            && let Err(e) = self.session_print_sync()
-        {
-            self.set_status(e, true);
-        }
-        let r = ui
-            .add_enabled(!busy && self.print_mode, egui::Checkbox::new(&mut self.curves, "Cut bricks to curves"))
-            .on_hover_text(
-                "Off (normal): the body is built from straight bricks that step around \
-                 curves, like real LEGO. Only details (petals, leaves, eyes, beaks) get \
-                 custom shapes.\n\
-                 On: body bricks are also cut to the true curved surface (slower export).",
+            if review.clicked() {
+                self.leaf_sprout.open_reference(&ctx, &self.worker);
+            }
+            ui.label(
+                RichText::new("Assembly shows every piece; Build plate and Instructions follow it.")
+                    .small()
+                    .weak(),
             );
-        if r.changed()
-            && let Err(e) = self.session_curves_sync()
-        {
-            self.set_status(e, true);
-        }
-
-        // Backend.
-        ui.add_space(6.0);
-        section(ui, "Claude");
-        let api_ok = self.api_status.is_ok();
-        let cc_ok = self.cc_status == Some(true);
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.add_enabled(
-                api_ok,
-                egui::RadioButton::new(self.backend == Backend::Api, Backend::Api.label()),
-            )
-            .clicked()
-            .then(|| self.backend = Backend::Api);
-            if let Err(why) = &self.api_status {
-                ui.label(RichText::new(why).small().weak());
-            }
-            ui.add_enabled(
-                cc_ok,
-                egui::RadioButton::new(
-                    self.backend == Backend::ClaudeCode,
-                    Backend::ClaudeCode.label(),
-                ),
-            )
-            .clicked()
-            .then(|| self.backend = Backend::ClaudeCode);
-            match self.cc_status {
-                None => {
-                    ui.label(
-                        RichText::new("Checking for the `claude` CLI…")
-                            .small()
-                            .weak(),
-                    );
-                }
-                Some(false) => {
-                    ui.label(
-                        RichText::new("`claude` CLI not found on PATH")
-                            .small()
-                            .weak(),
-                    );
-                }
-                Some(true) => {}
-            }
-        });
-        let backend_ok = match self.backend {
-            Backend::Api => api_ok,
-            Backend::ClaudeCode => cc_ok,
-        };
-        let has_image = self.source_tex.is_some();
-        ui.add_space(6.0);
-        let design = ui.add_enabled(
-            !busy && backend_ok && has_image,
-            egui::Button::new(
-                RichText::new("Design")
-                    .strong()
-                    .color(Color32::from_rgb(25, 20, 12)),
-            )
-            .fill(ACCENT)
-            .min_size(egui::vec2(ui.available_width(), 32.0)),
-        );
-        let design = if !has_image {
-            design.on_disabled_hover_text("Open a picture first")
         } else {
-            design
-        };
-        if design.clicked() {
-            self.start_turn(&ctx, String::new(), true, now);
+            let busy = self.busy.is_some() || self.brickifying;
+            let has_image = self.source_tex.is_some();
+            let backend_ok = self.backend_ready();
+            let action = if self.preview_only {
+                "Preview shape"
+            } else if self.print_mode {
+                "Build printable bricks"
+            } else {
+                "Build with catalog bricks"
+            };
+            let design = ui.add_enabled(
+                !busy && backend_ok && has_image,
+                egui::Button::new(
+                    RichText::new(action)
+                        .strong()
+                        .color(Color32::from_rgb(25, 20, 12)),
+                )
+                .fill(ACCENT)
+                .min_size(egui::vec2(ui.available_width(), 34.0)),
+            );
+            let design = if !has_image {
+                design.on_disabled_hover_text("Open a picture first")
+            } else if !backend_ok {
+                design.on_disabled_hover_text(
+                    "No designer is set up yet. Open Settings to connect one.",
+                )
+            } else {
+                design
+            };
+            if design.clicked() {
+                self.start_turn(&ctx, String::new(), true, now);
+            }
+            ui.label(
+                RichText::new(
+                    "Part budget, height and printing options are in Settings.",
+                )
+                .small()
+                .weak(),
+            );
         }
 
         // Progress.
@@ -238,6 +210,7 @@ impl App {
                 let who = match b {
                     Backend::Api => "Claude is designing",
                     Backend::ClaudeCode => "Claude Code is designing",
+                    Backend::Codex => "GPT Sol is designing",
                 };
                 ui.label(RichText::new(format!("{who}… {}:{:02}", secs / 60, secs % 60)).weak());
             });
@@ -293,7 +266,7 @@ impl App {
                     });
             });
         ui.add_space(6.0);
-        let can_send = !busy && backend_ok;
+        let can_send = self.busy.is_none() && !self.brickifying && self.backend_ready();
         ui.horizontal(|ui| {
             let te = egui::TextEdit::multiline(&mut self.input)
                 .hint_text("Ask for a change, e.g. “make the ears bigger”")
@@ -312,66 +285,343 @@ impl App {
                 self.start_turn(&ctx, text, false, now);
             }
         });
+
+        self.settings_window(&ctx);
+    }
+
+    /// Is the chosen designer ready to run on this machine?
+    pub(super) fn backend_ready(&self) -> bool {
+        match self.backend {
+            Backend::Api => self.api_status.is_ok(),
+            Backend::ClaudeCode => self.cc_status == Some(true),
+            Backend::Codex => self.codex_status == Some(true),
+        }
     }
 
     fn settings_button(&mut self, ui: &mut egui::Ui) {
-        let resp = ui
-            .add(egui::Button::new(RichText::new("Settings").small()))
-            .on_hover_text("Settings");
-        let force_open = self
-            .debug_settings
-            .then_some(egui::SetOpenCommand::Bool(true));
-        egui::Popup::from_toggle_button_response(&resp)
-            .open_memory(force_open)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(280.0);
-                ui.label(RichText::new("Anthropic API key").strong());
-                ui.label(
-                    RichText::new("Stored in your config folder, readable only by you.")
-                        .small()
-                        .weak(),
-                );
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.key_input)
-                            .password(true)
-                            .hint_text("sk-ant-…")
-                            .desired_width(190.0),
-                    );
-                    if ui
-                        .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save"))
-                        .clicked()
-                    {
-                        match save_api_key(&self.key_input) {
-                            Ok(()) => {
-                                self.key_saved = true;
-                                self.refresh_api_status();
-                                if self.api_status.is_ok() && self.busy.is_none() {
-                                    self.backend = Backend::Api;
-                                }
-                            }
-                            Err(e) => self.set_status(format!("Could not save the key: {e}"), true),
-                        }
-                        // Never keep the key in memory longer than needed.
-                        self.key_input.clear();
-                    }
-                });
-                if self.key_saved {
-                    ui.label(RichText::new("Saved").small().color(OK));
-                }
-                ui.add_space(6.0);
-                ui.label(RichText::new("Effort").strong());
-                ui.horizontal(|ui| {
-                    for e in EFFORTS {
-                        ui.selectable_value(&mut self.effort, e.to_string(), e);
-                    }
-                });
-                ui.label(
-                    RichText::new("Higher effort thinks longer (API backend).")
-                        .small()
-                        .weak(),
-                );
-            });
+        // A drawn gear plus the word, because egui's bundled fonts carry no
+        // gear glyph and a bare text pill does not read as settings. The hit
+        // target is a desktop 32 px tall like every other control in the column.
+        let font = egui::FontId::proportional(13.0);
+        let galley = ui.painter().layout_no_wrap(
+            "Settings".to_owned(),
+            font.clone(),
+            egui::Color32::PLACEHOLDER,
+        );
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(galley.size().x + 36.0, 32.0),
+            egui::Sense::click(),
+        );
+        let resp = resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Settings: model options, designer and API key");
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Settings")
+        });
+        let painter = ui.painter();
+        let fill = if resp.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        };
+        painter.rect(
+            rect,
+            4.0,
+            fill,
+            egui::Stroke::new(1.0, Color32::from_rgb(52, 56, 63)),
+            egui::StrokeKind::Inside,
+        );
+        let center = egui::pos2(rect.left() + 13.0, rect.center().y);
+        let ink = if resp.hovered() {
+            Color32::from_gray(215)
+        } else {
+            Color32::from_gray(180)
+        };
+        gear(&painter, center, 7.0, egui::Stroke::new(1.3, ink));
+        painter.text(
+            egui::pos2(center.x + 11.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Settings",
+            font,
+            ink,
+        );
+        if resp.clicked() {
+            self.settings_open = !self.settings_open;
+        }
     }
+
+    /// The Settings window: everything the Design column leaves out.
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = self.settings_open;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .default_pos(egui::pos2(300.0, 110.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(330.0);
+                self.settings_body(ui);
+            });
+        self.settings_open = open;
+    }
+
+    /// Everything that is not the picture, the main action or the
+    /// conversation: model size, the designer, and its sign-in.
+    fn settings_body(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some() || self.brickifying;
+
+        section(ui, "Model options");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(80.0);
+            let r = ui.add_enabled(
+                !busy,
+                egui::Slider::new(&mut self.budget, 50..=2000)
+                    .logarithmic(true)
+                    .suffix(" parts"),
+            );
+            if (r.drag_stopped() || (r.changed() && !r.dragged()))
+                && let Err(e) = self.session_budget_sync()
+            {
+                self.set_status(e, true);
+            }
+        });
+        section(ui, "Figure height");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(80.0);
+            let range = sf_agent::session::HEIGHT_RANGE_MM;
+            let r = ui
+                .add_enabled(!busy, egui::Slider::new(&mut self.height_mm, range).suffix(" mm"))
+                .on_hover_text("How tall a figure Claude designs in Blender comes out, feet to top.");
+            if (r.drag_stopped() || (r.changed() && !r.dragged()))
+                && let Err(e) = self.session_budget_sync()
+            {
+                self.set_status(e, true);
+            }
+        });
+        let r = ui
+            .add_enabled(
+                !busy,
+                egui::Checkbox::new(&mut self.print_mode, "Build for 3D printing"),
+            )
+            .on_hover_text(
+                "On: every brick is designed for its spot and printed, and Claude designs \
+                 shaped details (petals, eyes, beaks) in SolidCraft.\n\
+                 Off: real LEGO parts only, with a BrickLink parts list.",
+            );
+        if r.changed()
+            && let Err(e) = self.session_print_sync()
+        {
+            self.set_status(e, true);
+        }
+        let r = ui
+            .add_enabled(
+                !busy && self.print_mode,
+                egui::Checkbox::new(&mut self.curves, "Cut bricks to curves"),
+            )
+            .on_hover_text(
+                "Off (normal): the body is built from straight bricks that step around \
+                 curves, like real LEGO. Only details (petals, leaves, eyes, beaks) get \
+                 custom shapes.\n\
+                 On: body bricks are also cut to the true curved surface (slower export).",
+            );
+        if r.changed()
+            && let Err(e) = self.session_curves_sync()
+        {
+            self.set_status(e, true);
+        }
+        ui.add_enabled(
+            !busy,
+            egui::Checkbox::new(&mut self.preview_only, "Stop at shape preview"),
+        );
+        if ui
+            .add_enabled(
+                self.preview_tex.is_some(),
+                egui::Button::new("View shape preview"),
+            )
+            .clicked()
+        {
+            self.show_preview = true;
+        }
+
+        ui.add_space(10.0);
+        section(ui, "Designer");
+        ui.label(
+            RichText::new(
+                "Who turns the picture into a model. fuSHion starts with the first one \
+                 set up on this computer.",
+            )
+            .small()
+            .weak(),
+        );
+        let api_ok = self.api_status.is_ok();
+        let cc_ok = self.cc_status == Some(true);
+        let codex_ok = self.codex_status == Some(true);
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui
+                .add_enabled(
+                    api_ok,
+                    egui::RadioButton::new(
+                        self.backend == Backend::Api,
+                        "Best quality — Claude API (your key)",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::Api;
+            }
+            if !api_ok {
+                ui.label(
+                    RichText::new("Not connected yet. Add your API key below, then choose it here.")
+                        .small()
+                        .weak(),
+                );
+            }
+            if ui
+                .add_enabled(
+                    cc_ok,
+                    egui::RadioButton::new(
+                        self.backend == Backend::ClaudeCode,
+                        "Included with your Claude subscription — Claude Code",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::ClaudeCode;
+            }
+            match self.cc_status {
+                None => {
+                    ui.label(
+                        RichText::new("Checking whether Claude Code is installed…")
+                            .small()
+                            .weak(),
+                    );
+                }
+                Some(false) => {
+                    ui.label(
+                        RichText::new(
+                            "Claude Code isn't set up on this computer yet. Install it, then \
+                             reopen fuSHion.",
+                        )
+                        .small()
+                        .weak(),
+                    )
+                    .on_hover_text("The `claude` command was not found.");
+                }
+                Some(true) => {}
+            }
+            if ui
+                .add_enabled(
+                    codex_ok,
+                    egui::RadioButton::new(
+                        self.backend == Backend::Codex,
+                        "Included with your ChatGPT subscription — Codex",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::Codex;
+            }
+            if self.codex_status == Some(false) {
+                ui.label(
+                    RichText::new(
+                        "Codex isn't set up on this computer yet. Install it, then reopen fuSHion.",
+                    )
+                    .small()
+                    .weak(),
+                )
+                .on_hover_text("The `codex` command was not found.");
+            }
+        });
+
+        ui.add_space(10.0);
+        section(ui, "Anthropic API key");
+        ui.label(
+            RichText::new("Only needed for the API designer. Stored in your config folder, readable only by you.")
+                .small()
+                .weak(),
+        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.key_input)
+                    .password(true)
+                    .hint_text("sk-ant-…")
+                    .desired_width(210.0),
+            );
+            if ui
+                .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save"))
+                .clicked()
+            {
+                match save_api_key(&self.key_input) {
+                    Ok(()) => {
+                        self.key_saved = true;
+                        self.refresh_api_status();
+                        if self.api_status.is_ok() && self.busy.is_none() {
+                            self.backend = Backend::Api;
+                        }
+                    }
+                    Err(e) => self.set_status(format!("Could not save the key: {e}"), true),
+                }
+                // Never keep the key in memory longer than needed.
+                self.key_input.clear();
+            }
+        });
+        if self.key_saved {
+            ui.label(RichText::new("Saved").small().color(OK));
+        }
+
+        ui.add_space(10.0);
+        section(ui, "Effort");
+        ui.horizontal(|ui| {
+            for e in EFFORTS {
+                ui.selectable_value(&mut self.effort, e.to_string(), e);
+            }
+        });
+        ui.label(
+            RichText::new("Higher effort thinks longer (API designer).")
+                .small()
+                .weak(),
+        );
+    }
+}
+
+/// A small gear: a hub, eight teeth and a hole. Drawn because the bundled
+/// fonts have no gear glyph.
+fn gear(painter: &egui::Painter, center: egui::Pos2, radius: f32, stroke: egui::Stroke) {
+    painter.circle_stroke(center, radius * 0.52, stroke);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let d = egui::vec2(a.cos(), a.sin());
+        painter.line_segment(
+            [center + d * radius * 0.52, center + d * radius],
+            stroke,
+        );
+    }
+    painter.circle_filled(center, radius * 0.16, stroke.color);
+}
+
+/// A dashed frame, the familiar "you can drop a file here" cue.
+fn dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
+    let (dash, gap) = (6.0, 4.0);
+    let r = rect.shrink(1.0);
+    let edge = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        if len <= 0.0 {
+            return;
+        }
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            let end = (t + dash).min(len);
+            painter.line_segment([a + dir * t, a + dir * end], stroke);
+            t = end + gap;
+        }
+    };
+    edge(r.left_top(), r.right_top());
+    edge(r.right_top(), r.right_bottom());
+    edge(r.right_bottom(), r.left_bottom());
+    edge(r.left_bottom(), r.left_top());
 }

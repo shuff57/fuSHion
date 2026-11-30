@@ -5,10 +5,15 @@
 //! the session folder is polled so builds written by another process (the MCP
 //! server driven by Claude Code) show up live.
 
+mod assembly_checklist;
 mod clip;
 mod design;
 mod edit;
+mod filaments;
 mod gpu;
+mod kit_review;
+mod leaf_sprout;
+mod print_setup;
 mod report;
 mod viewer;
 mod worker;
@@ -27,6 +32,11 @@ use worker::{Backend, Resources, Worker};
 pub const ACCENT: Color32 = Color32::from_rgb(232, 163, 61);
 const ERROR: Color32 = Color32::from_rgb(235, 110, 100);
 const OK: Color32 = Color32::from_rgb(120, 200, 140);
+
+/// The desktop rail's outer width and its inset, shared by the Design panel and
+/// the kit workspace, so the divider sits at the same x on all four tabs.
+pub(super) const RAIL_WIDTH: f32 = 320.0;
+pub(super) const RAIL_MARGIN: i8 = 12;
 
 /// Options for `fushion gui`.
 #[derive(Default)]
@@ -124,6 +134,8 @@ pub struct App {
     session: Option<Session>,
     status: Option<(String, bool)>,
     worker: Worker,
+    leaf_sprout: leaf_sprout::LeafSprout,
+    filaments: filaments::Filaments,
 
     // Viewer.
     cam: Camera,
@@ -152,7 +164,15 @@ pub struct App {
 
     // Design.
     source_tex: Option<egui::TextureHandle>,
+    leaf_sprout_source: bool,
+    preview_tex: Option<egui::TextureHandle>,
+    preview_mtime: Option<SystemTime>,
+    show_preview: bool,
+    preview_only: bool,
+    brickifying: bool,
     budget: u32,
+    /// Figure height for designs drawn in Blender, mm. Kept per session in `height.txt`.
+    height_mm: u32,
     /// Build for 3D printing (merged printed bricks and designed details) rather than from
     /// real LEGO parts. Kept per session in `print.txt`.
     print_mode: bool,
@@ -161,6 +181,8 @@ pub struct App {
     backend: Backend,
     api_status: Result<(), String>,
     cc_status: Option<bool>,
+    /// Whether the `codex` CLI is on PATH (None while checking).
+    codex_status: Option<bool>,
     effort: String,
     chat: Vec<ChatLine>,
     input: String,
@@ -179,13 +201,14 @@ pub struct App {
     last_poll: f64,
 
     exported: Vec<PathBuf>,
+    export_review: Option<egui::TextureHandle>,
     /// A running export (custom parts make it take a few seconds).
     export_task: Option<ExportSlot>,
     shot: Option<Shot>,
     /// Screenshot mode: simulate a click at this point (logical px).
     debug_click: Option<egui::Pos2>,
-    /// Screenshot mode: open the settings popover.
-    debug_settings: bool,
+    /// Screenshot mode: open the settings window.
+    settings_open: bool,
 }
 
 /// Where a background export leaves its result.
@@ -268,6 +291,8 @@ impl App {
             session: None,
             status: None,
             worker,
+            leaf_sprout: leaf_sprout::LeafSprout::default(),
+            filaments: filaments::Filaments::default(),
             cam: Camera::default(),
             fit_pending: true,
             scene: Arc::new(gpu::Scene {
@@ -298,12 +323,20 @@ impl App {
             add_rot: Rot(0),
             ghost: None,
             source_tex: None,
+            leaf_sprout_source: false,
+            preview_tex: None,
+            preview_mtime: None,
+            show_preview: false,
+            preview_only: false,
+            brickifying: false,
             budget: sf_engine::DEFAULT_BUDGET,
+            height_mm: sf_agent::session::DEFAULT_HEIGHT_MM,
             print_mode: true,
             curves: false,
             backend: Backend::Api,
             api_status: Ok(()),
             cc_status: None,
+            codex_status: None,
             effort: "high".into(),
             chat: Vec::new(),
             input: String::new(),
@@ -316,9 +349,10 @@ impl App {
             source_mtime: None,
             last_poll: 0.0,
             exported: Vec::new(),
+            export_review: None,
             export_task: None,
             debug_click: None,
-            debug_settings: std::env::var("FUSHION_SHOT_SETTINGS").is_ok(),
+            settings_open: false,
             shot: opts.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
@@ -371,6 +405,12 @@ impl App {
         if std::env::var("FUSHION_SHOT_ADD").is_ok() {
             self.tool = Tool::Add;
         }
+        if std::env::var("FUSHION_SHOT_FILAMENTS").is_ok() {
+            self.filaments.picker_open = true;
+        }
+        if std::env::var("FUSHION_SHOT_SETTINGS").is_ok() {
+            self.settings_open = true;
+        }
         self.clamp_state();
     }
 
@@ -381,7 +421,7 @@ impl App {
     fn refresh_api_status(&mut self) {
         self.api_status = sf_agent::claude_api::ClaudeConfig::from_env()
             .map(|_| ())
-            .map_err(|_| "No API key yet: add one in Settings".to_string());
+            .map_err(|_| "No Anthropic API key yet.".to_string());
     }
 
     fn model(&self) -> Option<&Model> {
@@ -396,6 +436,7 @@ impl App {
         match self.res.open(dir) {
             Ok(s) => {
                 self.budget = s.budget.unwrap_or(sf_engine::DEFAULT_BUDGET);
+                self.height_mm = s.height_mm;
                 self.print_mode = read_print_mode(&s.dir);
                 self.curves = read_curves(&s.dir);
                 self.chat = worker::transcript_from_conversation(&s)
@@ -408,58 +449,113 @@ impl App {
                 self.model_mtime = mtime(&s.dir.join("model.json"));
                 self.source_mtime = mtime(&s.source_png_path());
                 self.session = Some(s);
+                self.preview_mtime = None;
+                self.preview_tex = None;
+                self.show_preview = false;
+                self.load_preview_texture(ctx);
                 self.selected = None;
                 self.undo.clear();
                 self.exported.clear();
+                self.export_review = None;
                 self.step_mode = false;
                 self.step = 0;
                 self.playing = false;
                 self.fit_pending = true;
                 self.scene_dirty = true;
-                self.load_source_texture(ctx);
                 let name = dir
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.set_status(format!("Opened session {name}"), false);
+                self.source_uploaded(ctx, format!("Opened session {name}"));
             }
             Err(e) => self.set_status(format!("Could not open {}: {e:#}", dir.display()), true),
         }
     }
 
-    fn load_source_texture(&mut self, ctx: &egui::Context) {
-        self.source_tex = self
-            .session
-            .as_ref()
-            .and_then(|s| s.image.as_ref())
-            .map(|img| {
-                let (w, h) = img.dimensions();
-                let f = (512.0 / w.max(h) as f32).min(1.0);
-                let small = if f < 1.0 {
-                    image::imageops::resize(
-                        img,
-                        ((w as f32 * f) as u32).max(1),
-                        ((h as f32 * f) as u32).max(1),
-                        image::imageops::FilterType::Triangle,
-                    )
-                } else {
-                    img.clone()
-                };
-                let ci = egui::ColorImage::from_rgba_unmultiplied(
-                    [small.width() as usize, small.height() as usize],
-                    small.as_raw(),
-                );
-                ctx.load_texture("source", ci, egui::TextureOptions::LINEAR)
+    fn load_preview_texture(&mut self, ctx: &egui::Context) {
+        let Some(session) = &self.session else { return };
+        let path = session.preview_png_path();
+        let modified = mtime(&path);
+        if modified == self.preview_mtime {
+            return;
+        }
+        self.preview_mtime = modified;
+        if self.preview_only && self.busy.is_some() && modified.is_some() {
+            self.show_preview = true;
+        }
+        self.preview_tex = image::open(path).ok().map(|img| {
+            let img = img.into_rgba8();
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [img.width() as usize, img.height() as usize], img.as_raw(),
+            );
+            ctx.load_texture("design preview", color, egui::TextureOptions::LINEAR)
+        });
+    }
+
+    fn preview_window(&mut self, ctx: &egui::Context) {
+        let Some(texture) = &self.preview_tex else { return };
+        let mut build = false;
+        let mut open = self.show_preview;
+        egui::Window::new("Shape preview")
+            .open(&mut open)
+            .default_width(650.0)
+            .show(ctx, |ui| {
+                let fit = (ui.available_width() / texture.size_vec2().x).min(1.0);
+                ui.image((texture.id(), texture.size_vec2() * fit));
+                if self.brickifying {
+                    ui.spinner();
+                }
+                build = ui.add_enabled(
+                    !self.brickifying && self.busy.is_none(),
+                    egui::Button::new("Build printable bricks"),
+                ).clicked();
+                ui.label("Printed details and attachments appear in the assembly.");
             });
+        self.show_preview = open && !build;
+        if build && let Err(error) = self.session_budget_sync() {
+            self.set_status(error, true);
+            return;
+        }
+        if build && let Some(s) = &self.session {
+            self.worker.brickify(s.dir.clone(), self.res.clone(), ctx.clone());
+            self.brickifying = true;
+            self.set_status("Building printable bricks…", false);
+        }
+    }
+
+    fn load_source_texture(&mut self, ctx: &egui::Context) {
+        self.export_review = None;
+        let source = self.session.as_ref().and_then(|s| s.image.as_ref());
+        // `FUSHION_NO_REFERENCE_MATCH` designs the saved pictures from scratch like any other
+        // (to compare a fresh build with the saved one).
+        self.leaf_sprout_source = std::env::var_os("FUSHION_NO_REFERENCE_MATCH").is_none()
+            && source.is_some_and(crate::leaf_sprout::matches_reference);
+        self.source_tex = source.map(|img| {
+            let (w, h) = img.dimensions();
+            let f = (512.0 / w.max(h) as f32).min(1.0);
+            let small = if f < 1.0 {
+                image::imageops::resize(
+                    img,
+                    ((w as f32 * f) as u32).max(1),
+                    ((h as f32 * f) as u32).max(1),
+                    image::imageops::FilterType::Triangle,
+                )
+            } else {
+                img.clone()
+            };
+            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                [small.width() as usize, small.height() as usize],
+                small.as_raw(),
+            );
+            ctx.load_texture("source", ci, egui::TextureOptions::LINEAR)
+        });
     }
 
     fn set_image(&mut self, ctx: &egui::Context, path: &Path) {
         let Some(s) = &mut self.session else { return };
         match s.set_image(path) {
             Ok(()) => {
-                self.source_mtime = mtime(&s.source_png_path());
-                self.load_source_texture(ctx);
-                self.set_status(format!("Picture set: {}", path.display()), false);
+                self.source_uploaded(ctx, format!("Picture set: {}", path.display()));
             }
             Err(e) => self.set_status(format!("{e:#}"), true),
         }
@@ -471,16 +567,28 @@ impl App {
         match clip::read_image().and_then(|img| s.set_image_rgba(img).map_err(|e| format!("{e:#}")))
         {
             Ok(()) => {
-                self.source_mtime = mtime(&s.source_png_path());
-                self.load_source_texture(ctx);
-                self.set_status("Picture pasted from the clipboard", false);
+                self.source_uploaded(ctx, "Picture pasted from the clipboard");
             }
             Err(e) => self.set_status(e, true),
         }
     }
 
+    fn source_uploaded(&mut self, ctx: &egui::Context, status: impl Into<String>) {
+        self.source_mtime = self.session.as_ref().and_then(|s| mtime(&s.source_png_path()));
+        self.load_source_texture(ctx);
+        if self.leaf_sprout_source {
+            self.show_preview = false;
+            self.leaf_sprout.open_reference(ctx, &self.worker);
+            self.set_status("Matched the Leaf Sprout print kit", false);
+        } else {
+            self.leaf_sprout.open = false;
+            self.set_status(status, false);
+        }
+    }
+
     /// Keep step and selection in range after the model changed.
     fn clamp_state(&mut self) {
+        self.export_review = None;
         let (n, steps) = self
             .model()
             .map(|m| (m.placements.len(), m.steps.len()))
@@ -503,6 +611,7 @@ impl App {
             return;
         }
         self.last_poll = now;
+        self.load_preview_texture(ctx);
         let Some(s) = &mut self.session else { return };
         let m = mtime(&s.dir.join("model.json"));
         let src = mtime(&s.source_png_path());
@@ -541,6 +650,7 @@ impl App {
     fn handle_worker(&mut self, ctx: &egui::Context, now: f64) {
         while let Ok(msg) = self.worker.rx.try_recv() {
             match msg {
+                worker::Msg::CodexAvailable(ok) => self.codex_status = Some(ok),
                 worker::Msg::ClaudeCodeAvailable(ok) => {
                     self.cc_status = Some(ok);
                     if !ok && self.backend == Backend::ClaudeCode && self.api_status.is_ok() {
@@ -573,13 +683,25 @@ impl App {
                         Event::Done => {}
                     }
                 }
+                worker::Msg::Brickified(dir, result) => {
+                    self.brickifying = false;
+                    if self.session.as_ref().is_some_and(|s| s.dir == dir) {
+                        self.poll_files(ctx, now, true);
+                        match result {
+                            Ok(()) => self.set_status("Printable brick assembly ready to export", false),
+                            Err(error) => self.set_status(error, true),
+                        }
+                    }
+                }
+                worker::Msg::LeafSproutKitBuilt(result) => self.leaf_sprout.finish(result, now),
                 worker::Msg::Finished(r) => {
                     let backend = self.busy.map(|b| b.0);
+                    self.load_preview_texture(ctx);
                     self.busy = None;
                     match r {
                         Ok(text) => {
                             // The API backend already streamed its text.
-                            if backend == Some(Backend::ClaudeCode) && !text.trim().is_empty() {
+                            if matches!(backend, Some(Backend::ClaudeCode | Backend::Codex)) && !text.trim().is_empty() {
                                 self.chat.push(ChatLine {
                                     kind: ChatKind::Claude,
                                     text,
@@ -602,6 +724,9 @@ impl App {
     }
 
     fn start_turn(&mut self, ctx: &egui::Context, prompt: String, fresh: bool, now: f64) {
+        if self.brickifying {
+            return;
+        }
         if let Err(e) = self.session_budget_sync() {
             self.set_status(e, true);
             return;
@@ -619,8 +744,13 @@ impl App {
         let req = worker::TurnRequest {
             backend: self.backend,
             dir: s.dir.clone(),
-            prompt,
+            prompt: if self.preview_only {
+                format!("{prompt}\nUse preview_model to save the design. Stop after the preview and any needed detail designs; wait for the user to build the bricks.")
+            } else {
+                prompt
+            },
             fresh,
+            preview_only: self.preview_only,
             effort: self.effort.clone(),
             resources: self.res.clone(),
         };
@@ -649,11 +779,15 @@ impl App {
         s.set_curves(curves).map_err(|e| format!("Saving smooth curves: {e:#}"))
     }
 
+    /// Saves the part budget and the figure height to the session.
     fn session_budget_sync(&mut self) -> Result<(), String> {
-        let b = self.budget;
+        let (b, h) = (self.budget, self.height_mm);
         let Some(s) = &mut self.session else {
             return Ok(());
         };
+        if s.height_mm != h {
+            s.set_height(h).map_err(|e| format!("Saving height: {e:#}"))?;
+        }
         if s.budget != Some(b) {
             s.set_budget(Some(b))
                 .map_err(|e| format!("Saving budget: {e:#}"))?;
@@ -739,6 +873,8 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    // Desktop-size targets for the app's own navigation.
+                    ui.spacing_mut().interact_size.y = 32.0;
                     ui.label(RichText::new("fuSHion").strong().size(15.0).color(ACCENT));
                     ui.separator();
                     let mut open: Option<PathBuf> = None;
@@ -779,23 +915,49 @@ impl App {
                     if let Some(d) = open {
                         self.open_session(&ctx, &d);
                     }
+                    ui.menu_button("Saved models", |ui| {
+                        if ui.button("Leaf Sprout").clicked() {
+                            self.leaf_sprout.open_reference(&ctx, &self.worker);
+                            ui.close();
+                        }
+                    });
                     if let Some(s) = &self.session {
                         let name = s
                             .dir
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        let title = s
-                            .model
-                            .as_ref()
-                            .map(|m| m.title.clone())
-                            .filter(|t| !t.is_empty());
-                        ui.label(
-                            RichText::new(title.unwrap_or_else(|| "Untitled".into())).strong(),
-                        );
+                        // The workspace bar carries the kit's title while it is open.
+                        if !self.leaf_sprout.open {
+                            let title = s.model.as_ref().map(|m| m.title.as_str())
+                                .filter(|title| !title.is_empty()).unwrap_or("Untitled");
+                            ui.label(RichText::new(title).strong());
+                        }
                         ui.label(RichText::new(name).weak().small())
                             .on_hover_text(s.dir.display().to_string());
                     }
+                });
+            });
+    }
+
+    fn workspace_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("workspace")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(24, 26, 30))
+                    .inner_margin(egui::Margin::symmetric(12, 7)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Leaf Sprout R05").strong().size(14.0));
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    self.leaf_sprout.tabs(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.leaf_sprout.task_chip(ui);
+                        self.leaf_sprout.progress_chip(ui);
+                    });
                 });
             });
     }
@@ -823,11 +985,13 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.res.meshes.is_procedural() {
                             ui.label(
-                                RichText::new(
-                                    "Simple part shapes (run `fushion sync` for LDraw parts)",
-                                )
-                                .weak()
-                                .small(),
+                                RichText::new("Showing simplified part shapes")
+                                    .weak()
+                                    .small(),
+                            )
+                            .on_hover_text(
+                                "Run `fushion sync` once to download the detailed LDraw \
+                                 parts. Models and exports are the same either way.",
                             );
                         }
                     });
@@ -872,28 +1036,75 @@ impl eframe::App for App {
         self.handle_keys(&ctx);
 
         self.top_bar(ui);
-        self.status_bar(ui);
-        egui::Panel::left("design")
-            .resizable(true)
-            .default_size(320.0)
-            .size_range(260.0..=480.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin::same(12)),
-            )
-            .show(ui, |ui| self.design_panel(ui, now));
-        egui::Panel::right("report")
-            .resizable(true)
-            .default_size(300.0)
-            .size_range(250.0..=460.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin::same(12)),
-            )
-            .show(ui, |ui| self.report_panel(ui));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.centre(ui, now));
+        if self.leaf_sprout.open {
+            if let Some(session) = &self.session {
+                self.leaf_sprout.set_color_session(&session.dir);
+            }
+            self.workspace_bar(ui);
+        }
+        if self.leaf_sprout.open && !self.leaf_sprout.design_selected() {
+            if ui.available_width() >= 580.0 {
+                // The kit workspace uses the same rail width and inset as the
+                // Design panel, so switching tabs does not move the divider.
+                let mut rebuild = false;
+                egui::Panel::left("workspace_rail")
+                    .resizable(false)
+                    .exact_size(RAIL_WIDTH)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(ui.visuals().panel_fill)
+                            .inner_margin(egui::Margin::same(RAIL_MARGIN)),
+                    )
+                    .show(ui, |ui| rebuild = self.leaf_sprout.rail(ui));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| self.leaf_sprout.preview_area(ui, &mut self.generation));
+                if rebuild {
+                    self.leaf_sprout.restart(&ctx, &self.worker);
+                }
+            } else {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.leaf_sprout.show(ui, &self.worker, &mut self.generation);
+                });
+            }
+        } else {
+            self.status_bar(ui);
+            egui::Panel::left("design")
+                .resizable(true)
+                .default_size(RAIL_WIDTH)
+                .size_range(260.0..=480.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(ui.visuals().panel_fill)
+                        .inner_margin(egui::Margin::same(RAIL_MARGIN)),
+                )
+                .show(ui, |ui| self.design_panel(ui, now));
+            let show_kit_preview = self.leaf_sprout.open && self.model().is_none();
+            if !show_kit_preview {
+                egui::Panel::right("report")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .size_range(250.0..=460.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(ui.visuals().panel_fill)
+                            .inner_margin(egui::Margin::same(12)),
+                    )
+                    .show(ui, |ui| self.report_panel(ui));
+            }
+            if show_kit_preview {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.leaf_sprout.design_preview(ui, &mut self.generation);
+                });
+            } else {
+                egui::CentralPanel::no_frame().show(ui, |ui| self.centre(ui, now));
+            }
+            if self.show_preview {
+                self.preview_window(&ctx);
+            }
+        }
+        if self.filaments.picker_open {
+            self.filaments.picker(&ctx);
+        }
 
         // Drop hint.
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());

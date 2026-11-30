@@ -61,7 +61,8 @@ pub const PLA_G_PER_MM3: f64 = 1.24e-3;
 pub struct PrintRow {
     /// The printed part's id (`"B017"`, `"D003"`), or the LDraw id of a part to buy.
     pub id: String,
-    /// `"brick"`, `"plate"`, `"detail"`, `"kit part"`, `"hub"`, `"stem"` or `"buy"`.
+    /// `"brick"`, `"plate"`, `"detail"`, `"face plate"`, `"kit part"`, `"hub"`, `"stem"` or
+    /// `"buy"`.
     pub kind: String,
     pub description: String,
     pub colour: String,
@@ -91,6 +92,10 @@ pub struct PrintSet {
     pub list: PathBuf,
     /// Parts that could not be made, and why.
     pub notes: Vec<String>,
+    /// Filament suggestions for every printed colour (also in `filaments.csv`).
+    pub filaments: Vec<crate::filaments::ColourFilaments>,
+    /// The spools to buy: as few as print every colour well enough (also in `spools.csv`).
+    pub spools: sf_core::filament::SpoolPlan,
 }
 
 #[cfg(feature = "custom")]
@@ -100,10 +105,11 @@ mod imp {
     use sf_core::Shape;
     use sf_custom::{CustomShape, StudProfile};
 
-    /// Every custom part is made with the fused-stud profile (pairs and triples with
-    /// leaf-spring fins, r 0.4 mm vertical edges); plain round studs are not offered.
+    /// Every custom part is made with the split-fit profile, the fits confirmed by test
+    /// prints: X2 flared studs, L2 split tubes with a root cone, E3 lined walls (r 0.4 mm
+    /// vertical edges). It matches `sf_core::print::ROUND_STUDS`: a lone stud is fine.
     pub(super) fn profile() -> StudProfile {
-        StudProfile::fused()
+        StudProfile::split_fit()
     }
 
     /// The printable equivalent of a catalog part, if there is one.
@@ -161,6 +167,7 @@ mod imp {
                     label: Some(def.id.clone()),
                     trim: None,
                     sockets: None,
+                    side_studs: def.side_studs.clone(),
                 };
                 let build_plain = || sf_custom::build(&plain, &profile()).map_err(|e| anyhow::anyhow!("{}: {e}", def.id));
                 let Some(trim) = def.trim.as_deref() else {
@@ -170,7 +177,7 @@ mod imp {
                 // hold up the whole print set.
                 let CustomShape::Printed { cells, plates, units, label, .. } = plain.clone() else { unreachable!() };
                 let sockets = Some(def.sockets.iter().map(|&(a, b)| (i32::from(a), i32::from(b))).collect());
-                let curved = CustomShape::Printed { cells, plates, units, label, trim: Some(trim.clone()), sockets };
+                let curved = CustomShape::Printed { cells, plates, units, label, trim: Some(trim.clone()), sockets, side_studs: def.side_studs.clone() };
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(sf_custom::build_trimmed(&curved, &profile()));
@@ -231,7 +238,8 @@ mod imp {
                             && prev.cells == c.cells
                             && prev.plates == c.plates
                             && prev.units == c.units
-                            && prev.studs == c.studs;
+                            && prev.studs == c.studs
+                            && prev.side_studs == c.side_studs;
                         if !same {
                             bail!("two different parts share the id {}", c.id);
                         }
@@ -260,8 +268,7 @@ mod imp {
                 let on_bar = a.bar.is_some();
                 if let Some(kit) = model.kits.get(&a.design) {
                     for (i, part) in kit.parts.iter().enumerate() {
-                        let based = part.source.source.get("kit_part").and_then(|k| k.get("base")).is_some_and(|b| !b.is_null());
-                        if on_bar && based {
+                        if on_bar && part.has_socket_base() {
                             continue;
                         }
                         let colour = kit.role_color(&part.role, a.color, &a.colors, |n| palette.resolve(n));
@@ -353,6 +360,20 @@ mod imp {
             let (kind, desc) = match &def.kind {
                 sf_core::CustomKind::Brick if def.plates.is_multiple_of(3) => ("brick", def.describe()),
                 sf_core::CustomKind::Brick => ("plate", def.describe()),
+                sf_core::CustomKind::Detail { mesh, .. } if def.face_plate => {
+                    let src = model.details.get(mesh).map(|d| &d.source);
+                    let sockets = src.and_then(|s| s.pointer("/face_plate/sockets")).and_then(Value::as_array).map_or(0, Vec::len);
+                    let bosses = src.and_then(|s| s.pointer("/face_plate/boss")).and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
+                    (
+                        "face plate",
+                        format!(
+                            "{}: print face up{}; {sockets} {} onto the side studs",
+                            def.describe(),
+                            if bosses { " (it stands on its bosses: supports under the plate)" } else { "" },
+                            if sockets == 1 { "socket plugs" } else { "sockets plug" }
+                        ),
+                    )
+                }
                 sf_core::CustomKind::Detail { .. } if hub.is_some() => {
                     let holes = hub.and_then(|h| h.get("holes")).and_then(Value::as_array).map_or(0, Vec::len);
                     ("hub", format!("printed hub {}, {holes} keyed holes for the stems' pegs", def.id))
@@ -384,7 +405,23 @@ mod imp {
                 grams: part.volume_mm3 * PLA_G_PER_MM3,
                 // Details: overhang above their socket's ceiling; bricks (plain or curved):
                 // sloped downward faces above the bottom 0.3 mm (level ceilings bridge).
-                supports: if is_detail {
+                supports: if def.face_plate {
+                    // Face up on its back: the sockets (floors, lead-ins) and the back's bevel
+                    // print as small bridges and chamfers, so only overhangs above them count;
+                    // a plate standing on bosses needs support under its back.
+                    let bosses = match &def.kind {
+                        sf_core::CustomKind::Detail { mesh, .. } => model
+                            .details
+                            .get(mesh)
+                            .and_then(|d| d.source.pointer("/face_plate/boss"))
+                            .and_then(Value::as_f64)
+                            .is_some_and(|b| b > 0.0),
+                        sf_core::CustomKind::Brick => false,
+                    };
+                    bosses
+                        || sf_custom::overhang_area(&part.stl, sf_core::face::SOCKET_DEPTH + 0.1)
+                            > sf_custom::SUPPORT_AREA_MM2
+                } else if is_detail {
                     sf_custom::overhang_area(&part.stl, DETAIL_CEILING_MM) > sf_custom::SUPPORT_AREA_MM2
                 } else {
                     sf_custom::brick_overhang(&part.stl) > sf_custom::SUPPORT_AREA_MM2
@@ -516,14 +553,41 @@ mod imp {
         let csv_field = |s: &str| {
             if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
         };
-        let mut csv = String::from("id,kind,description,colour,count,plates,size_studs,volume_mm3,grams_pla,supports,file\n");
+        // Filaments: per printed colour, the pick or the closest from the preferred brands.
+        let mut colours: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+        for r in rows.iter().filter(|r| r.kind != "buy") {
+            let e = colours.entry(r.colour.clone()).or_default();
+            e.0 += r.count;
+            e.1 += r.grams * r.count as f64;
+        }
+        let prefs = crate::filaments::load_prefs();
+        let filaments = crate::filaments::for_colours(palette, &colours, &prefs);
+        // Each colour is printed in its spool from the plan (similar colours share one).
+        let spools = crate::filaments::plan(&filaments, &prefs);
+        let filament_of: BTreeMap<String, String> = filaments
+            .iter()
+            .filter_map(|c| {
+                let name = &c.suggestion.colour;
+                let f = spools.spool_for(name).map(|s| s.0.filament).or(c.suggestion.best().map(|m| m.filament))?;
+                Some((name.clone(), f.label()))
+            })
+            .collect();
+        let fil_list = out.join("filaments.csv");
+        std::fs::write(&fil_list, crate::filaments::csv(&filaments))?;
+        files.push(fil_list);
+        let spool_list = out.join("spools.csv");
+        std::fs::write(&spool_list, crate::filaments::spools_csv(&spools, filaments.iter().all(|c| c.grams > 0.0)))?;
+        files.push(spool_list);
+        let mut csv = String::from("id,kind,description,colour,filament,count,plates,size_studs,volume_mm3,grams_pla,supports,file\n");
         for r in &rows {
+            let fil = if r.kind == "buy" { "" } else { filament_of.get(r.colour.as_str()).map_or("", String::as_str) };
             csv.push_str(&format!(
-                "{},{},{},{},{},{},{}x{},{:.1},{:.2},{},{}\n",
+                "{},{},{},{},{},{},{},{}x{},{:.1},{:.2},{},{}\n",
                 csv_field(&r.id),
                 r.kind,
                 csv_field(&r.description),
                 csv_field(&r.colour),
+                csv_field(fil),
                 r.count,
                 r.plates,
                 r.size_studs[0],
@@ -537,7 +601,7 @@ mod imp {
         let list = out.join("print-list.csv");
         std::fs::write(&list, csv)?;
         files.push(list.clone());
-        Ok(PrintSet { files, rows, list, notes })
+        Ok(PrintSet { files, rows, list, notes, filaments, spools })
     }
 
     pub(super) fn for_needs(needs: &[CustomNeed], palette: &Palette, out: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
@@ -606,9 +670,9 @@ mod imp {
 
 /// Generate a parametric custom part. `shape` is an `sf_custom::CustomShape`
 /// as JSON, e.g. `{"kind":"slope45","w":2,"d":3,"plates":3}`. Every part gets
-/// fused studs (`sf_custom::StudProfile::fused`); `_compliant_stud` is
-/// accepted for old callers and ignored. A part with a stud that can't be
-/// fused (a 1×1) is an error.
+/// the split-fit connectors (`sf_custom::StudProfile::split_fit`: X2 studs,
+/// L2 tubes, E3 walls); `_compliant_stud` is accepted for old callers and
+/// ignored. A 1-wide slope is an error (it has no tube to grip with).
 pub fn make_part(shape: &Value, _compliant_stud: bool, out: &Path, name: &str) -> Result<MadePart> {
     imp::make(shape, out, &slug(name))
 }
@@ -660,9 +724,16 @@ mod tests {
             let Some(shape) = super::imp::shape_for(d.id) else {
                 panic!("{} is printable but has no shape", d.id)
             };
-            let theirs = fused_units(&shape, &StudProfile::fused())
-                .unwrap_or_else(|e| panic!("{}: {e}", d.id));
             let ours = print::units_local(d).unwrap();
+            sf_custom::plan(&shape, &super::imp::profile()).unwrap_or_else(|e| panic!("{}: {e}", d.id));
+            // Where studs can't be fused (a lone stud) the packer's round-stud rule gives the
+            // lone stud a unit of its own.
+            let Ok(theirs) = fused_units(&shape, &StudProfile::fused()) else {
+                assert!(print::ROUND_STUDS, "{} is printable but can't be fused", d.id);
+                assert!(ours.iter().any(|u| u.len() == 1), "{}: no lone stud", d.id);
+                checked += 1;
+                continue;
+            };
             let mut a: Vec<usize> = ours.iter().map(Vec::len).collect();
             let mut b: Vec<usize> = theirs.iter().map(Vec::len).collect();
             a.sort_unstable();
@@ -702,7 +773,7 @@ mod tests {
         {
             if let Some(shape) = super::imp::shape_for(d.id) {
                 assert!(
-                    fused_units(&shape, &StudProfile::fused()).is_err(),
+                    sf_custom::plan(&shape, &super::imp::profile()).is_err(),
                     "{} should be refused",
                     d.id
                 );
@@ -716,6 +787,8 @@ mod tests {
     fn print_set_writes_one_file_per_id_and_colour() {
         use sf_core::{Cell, CustomDef, CustomKind, Model, Palette, Placement, Rot};
         let brick = |id: &str, cells: Vec<(u8, u8)>, units: Vec<Vec<(u8, u8)>>, plates: u8| CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: id.into(),
             kind: CustomKind::Brick,
             studs: units.iter().flatten().copied().collect(),
@@ -776,6 +849,23 @@ mod tests {
         let b1_rows: Vec<_> = set.rows.iter().filter(|r| r.id == "B001").collect();
         assert_eq!(b1_rows.len(), 2);
         assert!(b1_rows.iter().all(|r| r.count == 1 && r.grams > 0.5));
+        // Filaments: a column naming one for every printed row (none for parts to buy), and
+        // filaments.csv with matches for both printed colours.
+        assert!(csv.lines().next().unwrap().contains(",colour,filament,"), "{csv}");
+        for line in csv.lines().skip(1) {
+            let filament = line.split(',').nth(4).unwrap();
+            assert_eq!(filament.is_empty(), line.contains(",buy,"), "{line}");
+        }
+        assert_eq!(set.filaments.len(), 2);
+        assert!(set.filaments.iter().all(|c| !c.suggestion.matches.is_empty() && c.grams > 0.0));
+        let fil = std::fs::read_to_string(out.join("filaments.csv")).unwrap();
+        assert!(fil.starts_with("# Filament colours measured by FilamentColors.xyz"), "{fil}");
+        assert!(fil.lines().filter(|l| l.contains(",match 1,")).count() == 2, "{fil}");
+        // Red and white are different colours: two spools.
+        assert_eq!(set.spools.spools.len(), 2);
+        let spools = std::fs::read_to_string(out.join("spools.csv")).unwrap();
+        assert_eq!(spools.lines().count(), 2 + 2, "{spools}");
+        eprintln!("{fil}");
         let _ = std::fs::remove_dir_all(&out);
     }
 
@@ -903,6 +993,8 @@ mod tests {
     fn failed_curve_prints_plain_with_a_note() {
         use sf_core::{Cell, CustomDef, CustomKind, Model, Palette, Placement, Rot, Trim};
         let mut def = CustomDef {
+            side_studs: Vec::new(),
+            face_plate: false,
             id: "B007".into(),
             kind: CustomKind::Brick,
             cells: vec![(0, 0), (1, 0)],
@@ -922,6 +1014,53 @@ mod tests {
         let set = super::export_print_set(&model, &Palette::builtin(), &out, |_, _| {}).unwrap();
         assert!(set.notes.iter().any(|n| n.starts_with("B007 printed without its curve")), "{:?}", set.notes);
         assert!(set.rows.iter().any(|r| r.id == "B007" && r.file.is_some() && !r.supports));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A figure built with a face plate: the print set has the plate (face up, sockets) and
+    /// the bricks behind it with their side studs, each checked stage by stage.
+    #[test]
+    fn print_set_prints_face_plates_and_side_stud_bricks() {
+        use sf_core::Palette;
+        let spec = sf_spec::Spec::from_json(
+            r#"{"default_color":"Tan","shapes":[{"shape":"box","center":[0,3,0],"size":[4,6,2]}],
+                "faces":[{"name":"mask","color":"Green","outline":[[-1.6,2.2],[1.6,2.2],[1.6,4.6],[-1.6,4.6]],
+                          "lines":[{"points":[[-1,3.8],[-0.4,3.6]]}]}]}"#,
+        )
+        .unwrap();
+        let opts = sf_engine::BuildOptions { print: true, resolution: Some(6), ..Default::default() };
+        let r = sf_engine::build(&spec, &opts, None).unwrap();
+        let plates = r.model.placements.iter().filter(|p| p.is_face_plate()).count();
+        assert_eq!(plates, 1, "{}", r.report.to_text());
+        // The green plate shows from the front, and not from the back (the tan body hides it).
+        let lib = sf_ldraw::MeshLibrary::procedural();
+        let green = |v: sf_render::View| {
+            let img = sf_render::render_view(&r.model, &Palette::builtin(), &lib, v, &sf_render::RenderOptions::default());
+            img.pixels().filter(|p| p[3] > 0 && i32::from(p[1]) > i32::from(p[0]) + 30 && i32::from(p[1]) > i32::from(p[2]) + 10).count()
+        };
+        let (front, back) = (green(sf_render::View::Front), green(sf_render::View::Back));
+        assert!(front > 500 && back < front / 20, "green pixels: front {front}, back {back}");
+        let out = std::env::temp_dir().join(format!("fushion-face-plates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let set = super::export_print_set(&r.model, &Palette::builtin(), &out, |_, _| {}).unwrap();
+        assert!(set.notes.is_empty(), "{:?}", set.notes);
+        let plate = set.rows.iter().find(|r| r.kind == "face plate").expect("a face plate row");
+        assert_eq!(plate.id, "F001");
+        assert!(plate.description.contains("print face up") && plate.description.contains("2 sockets plug"), "{}", plate.description);
+        assert!(!plate.supports, "a layer-0 plate prints face up without supports");
+        assert!(out.join(plate.file.as_ref().unwrap()).is_file());
+        // The bricks holding it were printed with their side studs.
+        let held: Vec<&str> = r
+            .model
+            .placements
+            .iter()
+            .filter(|p| p.custom.as_ref().is_some_and(|c| !c.face_plate && !c.side_studs.is_empty()))
+            .map(|p| p.part.as_str())
+            .collect();
+        assert!(!held.is_empty());
+        for id in held {
+            assert!(set.rows.iter().any(|r| r.id == id && r.file.is_some()), "{id} not printed");
+        }
         let _ = std::fs::remove_dir_all(&out);
     }
 }

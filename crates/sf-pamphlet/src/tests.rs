@@ -186,6 +186,8 @@ fn curved_bricks_are_named_and_tagged() {
     crate::sample::box_mesh(&mut mesh, 20.0, 40.0, 0.0, 24.0);
     m.meshes.insert("curve:B009".into(), mesh);
     let def = CustomDef {
+        side_studs: Vec::new(),
+        face_plate: false,
         id: "B009".into(),
         kind: CustomKind::Brick,
         cells: vec![(0, 0), (0, 1)],
@@ -312,4 +314,48 @@ fn branch_heads_go_on_together_and_count_as_kits() {
     assert!(all.contains("Push a rose onto each of the 3 bar ends (the stem's tip and 2 branch ends)"), "{all}");
     assert!(all.contains("S01 rose sprig"), "{all}");
     assert!(all.contains("2 branches"), "{all}");
+}
+
+/// Face plates: listed with the printed parts and plugged on in the last step, after the
+/// bricks with their side studs.
+#[test]
+fn face_plates_go_on_in_the_last_step() {
+    use sf_core::{CustomDef, CustomKind, DetailMesh, DetailSource, Face, SideStud};
+    let mut m = sample_model();
+    let mut brick = CustomDef {
+        side_studs: vec![SideStud { cell: (0, 0), face: Face::Front, below_top_mm: 4.0 }, SideStud { cell: (1, 0), face: Face::Front, below_top_mm: 4.0 }],
+        face_plate: false,
+        id: "B010".into(),
+        kind: CustomKind::Brick,
+        cells: vec![(0, 0), (1, 0)],
+        colors: Default::default(),
+        plates: 3,
+        studs: vec![],
+        units: Vec::new(),
+        sockets: vec![(0, 0), (1, 0)],
+        trim: None,
+        mesh: None,
+    };
+    m.placements.push(Placement::printed(brick.clone(), 19, Cell::new(6, 0, 2), Rot(0)));
+    let b = m.placements.len() - 1;
+    m.steps[0].push(b);
+    let mut mesh = DetailMesh::default();
+    crate::sample::box_mesh(&mut mesh, 40.0, 16.0, 0.0, 24.0);
+    m.meshes.insert("face:mask:0".into(), mesh);
+    m.details.insert("face:mask:0".into(), DetailSource { source: serde_json::json!({"face_plate": {}}) });
+    brick.id = "F001".into();
+    brick.kind = CustomKind::Detail { mesh: "face:mask:0".into(), name: "face plate mask".into() };
+    brick.face_plate = true;
+    brick.sockets = Vec::new();
+    brick.side_studs.iter_mut().for_each(|s| s.face = Face::Back);
+    m.placements.push(Placement::printed(brick, 2, Cell::new(6, 0, 1), Rot(0)));
+    m.steps.push(vec![m.placements.len() - 1]);
+    let (bytes, info) = pamphlet_bytes(&m, &Palette::builtin(), &meshes(), &PamphletOptions { step_image_px: 300, thumb_px: 64, ..Default::default() }).unwrap();
+    check_pdf(&bytes, info.pages);
+    assert_eq!(info.steps, 6, "{info:?}");
+    let Some(pages) = page_texts(&bytes, "faces") else { return };
+    let last = *info.step_pages.last().unwrap();
+    assert!(pages[last - 1].contains("Plug the face plates onto the side studs"), "{}", pages[last - 1]);
+    assert!(pages.iter().any(|p| p.contains("F001") && p.contains("Printed face plate mask")), "no parts row");
+    assert!(pages.iter().any(|p| p.contains("B010")));
 }

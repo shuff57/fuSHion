@@ -20,6 +20,8 @@
 //!    free.
 //! 10. **Roof** (slopes and curves only): the wedge above the slope cut away (less the bits of
 //!     it the rounded front corners had already taken).
+//! 11. **SideStuds** (printed parts with side studs): hollow studs on the walls that face
+//!     plates plug onto (see [`crate::side`]).
 
 use crate::geom::{self, Loop, Seg};
 use crate::profile::{
@@ -41,7 +43,7 @@ pub const BBOX_TOL_MM: f64 = 0.05;
 /// The lowest front lip a slope or curve keeps, in mm.
 const MIN_LIP: f64 = 1.0;
 /// How far cutters reach past the faces they cut, in mm, so no cut ends flush on a face.
-const OVERRUN: f64 = 1.0;
+pub(crate) const OVERRUN: f64 = 1.0;
 /// How far a wall rib reaches up into the top above the hollow, in mm (a Slant v2 pocket
 /// leaves at least 0.8 mm of floor, so this stays clear of it).
 const WALL_RIB_TOP_EMBED: f64 = 0.3;
@@ -98,7 +100,7 @@ impl Plan {
     }
 }
 
-fn round6(v: f64) -> f64 {
+pub(crate) fn round6(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
@@ -119,30 +121,30 @@ impl Builder {
     }
 }
 
-fn cmd(id: &str, params: Value) -> Value {
+pub(crate) fn cmd(id: &str, params: Value) -> Value {
     json!({"command": id, "params": params})
 }
 
 /// `sketch.create` on a principal plane moved `offset` mm along its normal.
-fn sketch(name: &str, plane: &str, offset: f64) -> Value {
+pub(crate) fn sketch(name: &str, plane: &str, offset: f64) -> Value {
     cmd(
         "sketch.create",
         json!({"plane": plane, "offset": format!("{} mm", round6(offset)), "name": name}),
     )
 }
 
-fn finish() -> Value {
+pub(crate) fn finish() -> Value {
     cmd("sketch.finish", json!({}))
 }
 
-fn extrude(sketch: &str, name: &str, distance: f64, operation: &str) -> Value {
+pub(crate) fn extrude(sketch: &str, name: &str, distance: f64, operation: &str) -> Value {
     cmd(
         "solid.extrude",
         json!({"sketch": sketch, "name": name, "distance": round6(distance), "operation": operation}),
     )
 }
 
-fn polyline(points: &[P2]) -> Value {
+pub(crate) fn polyline(points: &[P2]) -> Value {
     let pts: Vec<Value> = points
         .iter()
         .map(|p| json!([round6(p[0]), round6(p[1])]))
@@ -188,7 +190,7 @@ fn circle(c: P2, diameter: f64) -> Value {
 }
 
 /// Area of a disk of radius `r` inside the strip `|y| ≤ a`.
-fn disk_in_strip(r: f64, a: f64) -> f64 {
+pub(crate) fn disk_in_strip(r: f64, a: f64) -> f64 {
     if a >= r {
         return PI * r * r;
     }
@@ -213,7 +215,7 @@ fn disk_integral(r: f64, y0: f64, f: &dyn Fn(f64) -> f64) -> f64 {
 }
 
 /// `∫ f` over `[a, b]` by Simpson's rule on `n` (even) intervals.
-fn simpson(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize) -> f64 {
+pub(crate) fn simpson(f: &dyn Fn(f64) -> f64, a: f64, b: f64, n: usize) -> f64 {
     let h = (b - a) / n as f64;
     let mut s = f(a) + f(b);
     for k in 1..n {
@@ -351,6 +353,8 @@ pub(crate) fn plan_with(
     let mut given: Option<Vec<Unit>> = None;
     let mut hollow_loops: Vec<Vec<P2>> = Vec::new();
     let mut label_text: Option<&str> = None;
+    // Side studs (printed parts), with their cells moved like the part's.
+    let mut side_list: Vec<(sf_core::SideStud, (i32, i32))> = Vec::new();
     let (studs, tubes, bbox_xy, roof): (Cells, Cells, Extent2, Option<Roof>) = match shape {
         CustomShape::Box { w, d, .. } => {
             let (w, d) = dims(*w, *d, 1)?;
@@ -430,12 +434,14 @@ pub(crate) fn plan_with(
             cells: list,
             units,
             label,
+            side_studs,
             ..
         } => {
             // Move the cells (and units) so the smallest i and j are 0.
             let i0 = list.iter().map(|c| c.0).min().unwrap_or(0);
             let j0 = list.iter().map(|c| c.1).min().unwrap_or(0);
             let shift = |c: &(i32, i32)| (c.0 - i0, c.1 - j0);
+            side_list = side_studs.iter().map(|s| (*s, shift(&(i32::from(s.cell.0), i32::from(s.cell.1))))).collect();
             let list: Vec<(i32, i32)> = list.iter().map(shift).collect();
             let mut units: Vec<Vec<(i32, i32)>> =
                 units.iter().map(|u| u.iter().map(shift).collect()).collect();
@@ -468,10 +474,23 @@ pub(crate) fn plan_with(
             // Round studs go on every cell; the units only mean something for fused studs.
             let given_units = match p.stud_style {
                 StudStyle::SlantV2 { .. } => slant::units_from(&f.cells, &units)?,
-                StudStyle::Solid => Vec::new(),
+                StudStyle::Solid | StudStyle::Flared { .. } => Vec::new(),
             };
             let studs: Vec<(i32, i32)> = match p.stud_style {
                 StudStyle::SlantV2 { .. } => given_units.iter().flat_map(Unit::cells).collect(),
+                // Flared studs stand where the packer put studs (its units, any size, a
+                // single stud too), so a column it left flat stays flat.
+                StudStyle::Flared { .. } => {
+                    let mut v: Vec<(i32, i32)> = units
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|c| f.cells.contains(c))
+                        .collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                }
                 StudStyle::Solid => f
                     .cells
                     .iter()
@@ -564,6 +583,16 @@ pub(crate) fn plan_with(
         b.stage("Tubes", c, added);
     }
 
+    // Split tubes: a cone at each tube's root (flat-topped parts; under a slope the ceiling
+    // is not level, and those tubes stay straight).
+    let mut coned = false;
+    if let (Some(s), None) = (&p.split, &roof) {
+        if let Some((name, c, delta)) = crate::split::cone_stage(p, s, &tube_centres, hollow_h) {
+            b.stage(&name, c, delta);
+            coned = true;
+        }
+    }
+
     if let Some(ribs) = ribs {
         ribs.stage(&mut b, p, hollow_h);
     }
@@ -623,6 +652,33 @@ pub(crate) fn plan_with(
         wall_ribs(&mut b, p, &cells, &studs, along_y, hollow_h, roof.as_ref())?;
     }
 
+    // Split tubes and lined walls (see `crate::split`).
+    let mut liner_rects: Vec<(P2, P2)> = Vec::new();
+    if let Some(s) = &p.split {
+        let ceiling = |y0: f64, y1: f64| match &roof {
+            Some(roof) => (0..=20)
+                .map(|k| roof.ceiling(p, y0 + (y1 - y0) * f64::from(k) / 20.0))
+                .fold(hollow_h, f64::min)
+                .clamp(0.0, hollow_h),
+            None => hollow_h,
+        };
+        if let Some((name, c, delta)) =
+            crate::split::slit_stage(p, s, &tube_centres, hollow_h, coned, &ceiling)?
+        {
+            b.stage(&name, c, delta);
+        }
+        let lined = crate::split::gripless(&cells, &tubes);
+        if !lined.is_empty() && roof.is_some() {
+            return Err(CustomError::InvalidShape(
+                "a 1-wide slope or curve has no tube to grip with; split-fit slopes must be 2 wide".into(),
+            ));
+        }
+        for (name, c, delta) in crate::split::liner_stages(p, s, &cells, &lined, hollow_h) {
+            b.stage(&name, c, delta);
+        }
+        liner_rects = crate::split::liner_rects(p, s, &cells, &lined);
+    }
+
     // Compliant sockets: springs in the hollow (boxes and footprints only).
     if let Some(spec) = p.socket {
         if roof.is_some() {
@@ -654,7 +710,7 @@ pub(crate) fn plan_with(
             let lobes: Vec<_> = units.iter().flat_map(|q| q.lobe_frames(p.pitch)).collect();
             Some((lobe, units, lobes))
         }
-        StudStyle::Solid => None,
+        StudStyle::Solid | StudStyle::Flared { .. } => None,
     };
 
     // Label: engraved into the ceiling where it is bare (see `label`).
@@ -665,6 +721,7 @@ pub(crate) fn plan_with(
             .map(|&(i, j)| [f64::from(i) * p.pitch, f64::from(j) * p.pitch])
             .collect();
         let mut rects: Vec<(P2, P2)> = ribs.map(|r| r.bars(p)).unwrap_or_default();
+        rects.extend(liner_rects.iter().copied());
         if p.wall_ribs {
             rects.extend(
                 wall_rib_sites(p, &cells, &studs, along_y)?
@@ -684,7 +741,11 @@ pub(crate) fn plan_with(
         let keep = Keepout {
             hollow: &hollow_loops,
             tubes: &tube_centres,
-            tube_radius: p.tube_outer_diameter / 2.0,
+            // A coned tube is widest where it meets the ceiling.
+            tube_radius: match (&p.split, coned) {
+                (Some(s), true) => s.cone_top(p),
+                _ => p.tube_outer_diameter / 2.0,
+            },
             rects: &rects,
             cuts: &cuts,
         };
@@ -706,6 +767,12 @@ pub(crate) fn plan_with(
         ]
     };
     match p.stud_style {
+        StudStyle::Flared { .. } => {
+            let centres: Vec<P2> = studs.iter().map(centre).collect();
+            for (name, c, delta) in crate::split::flared_stages(p, &centres, h) {
+                b.stage(&name, c, delta);
+            }
+        }
         StudStyle::Solid if studs.is_empty() => {}
         StudStyle::Solid => {
             let mut c = vec![sketch("StudSketch", "XY", h)];
@@ -791,6 +858,27 @@ pub(crate) fn plan_with(
             0.0
         };
         b.stage("Roof", c, -roof.wedge_area() * len + rounded);
+    }
+
+    // Side studs on the walls, last: nothing after them cuts near the walls.
+    let mut bbox_xy = bbox_xy;
+    let side_sites = crate::side::sites(p, &cells, &tubes, &side_list, plates, h)?;
+    if !side_sites.is_empty() {
+        let (c, delta) = crate::side::stage(&side_sites);
+        b.stage("SideStuds", c, delta);
+        if let Some((lo, hi)) = crate::side::extent(&side_sites) {
+            for k in 0..2 {
+                bbox_xy.0[k] = bbox_xy.0[k].min(lo[k]);
+                bbox_xy.1[k] = bbox_xy.1[k].max(hi[k]);
+            }
+        }
+        let (sx, sy) = (bbox_xy.1[0] - bbox_xy.0[0], bbox_xy.1[1] - bbox_xy.0[1]);
+        if sx.max(sy) > MAX_PART_MM {
+            return Err(CustomError::TooLarge(format!(
+                "{} with its side studs would be {sx:.1} × {sy:.1} mm; custom parts are limited to {MAX_PART_MM} mm a side",
+                shape.label()
+            )));
+        }
     }
 
     let top = if studs.is_empty() { h } else { h + p.stud_height };
@@ -919,7 +1007,7 @@ pub(crate) fn wall_rib_sites(
     // Offsets of the ribs along each cell edge, and which edges get them (normal along X,
     // along Y).
     let (offsets, edges): (Vec<f64>, [bool; 2]) = match p.stud_style {
-        StudStyle::Solid => (vec![0.0], [true, true]),
+        StudStyle::Solid | StudStyle::Flared { .. } => (vec![0.0], [true, true]),
         StudStyle::SlantV2 { .. } => {
             let along_y = match along {
                 Some(a) => a,

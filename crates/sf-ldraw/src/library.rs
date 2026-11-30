@@ -120,7 +120,18 @@ impl MeshLibrary {
                 Some(d) => return Some(self.trimmed(d)),
                 None => (brick_key(def), Box::new(|| custom_mesh(def))),
             },
-            sf_core::CustomKind::Detail { mesh, .. } => return Some(self.detail(model.meshes.get(mesh)?)),
+            sf_core::CustomKind::Detail { mesh, .. } => {
+                let d = model.meshes.get(mesh)?;
+                if def.face_plate
+                    && let Some(value) = model.details.get(mesh).and_then(|d| d.source.get("face_plate"))
+                    && let Ok(plate) = serde_json::from_value::<sf_core::face::FacePlate>(value.clone())
+                {
+                    let start = plate.display_marking_start();
+                    let key = format!("face-engraving:{start}:{}", crate::printed::detail_key(d));
+                    return Some(self.cached(key, Box::new(|| crate::printed::engraved_face_mesh(d, start))));
+                }
+                return Some(self.detail(d));
+            }
         };
         Some(self.cached(key, make))
     }

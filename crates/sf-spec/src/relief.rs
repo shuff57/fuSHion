@@ -184,7 +184,9 @@ pub(crate) fn compile(
         map: crate::GridMap::Relief { depth, shift: [0; 3] },
         details: Vec::new(),
         surface: Vec::new(),
+        preview_primitives: Default::default(),
         bouquet: None,
+        faces: Vec::new(),
     })
 }
 
@@ -328,7 +330,7 @@ mod tests {
             *p = if x < 2 { image::Rgba([250, 0, 0, 255]) } else { image::Rgba([0, 0, 0, 0]) };
         }
         let s = Spec::from_json(r#"{"mode":"relief","relief":{"source":"image","width":4}}"#).unwrap();
-        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: None, image: Some(&img) }).unwrap();
+        let c = compile(&s, &Palette::builtin(), &CompileOptions { resolution: None, image: Some(&img), fill: None }).unwrap();
         assert_eq!(c.grid.dims, [4, 1, 2]);
         assert_eq!(c.grid.get(Cell::new(0, 0, 0)), Fill::Solid(4));
         assert_eq!(c.grid.get(Cell::new(3, 0, 0)), Fill::Empty);

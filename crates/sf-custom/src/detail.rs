@@ -100,7 +100,7 @@ pub struct Detail {
     pub kit_prints: Vec<CustomPart>,
 }
 
-/// Most triangles a detail's display mesh keeps (the print keeps them all).
+/// Triangle budget for details that use a simplified display mesh.
 pub const DISPLAY_TRIANGLES: usize = 15_000;
 /// Downward-facing area (mm²) a detail may have before it is said to need supports: a few
 /// small facets (the bottom of a bud) print without.
@@ -380,6 +380,39 @@ pub fn rebuild_detail(source: &Value) -> Result<CustomPart> {
 
 /// The full [`Detail`] again from a recorded source (template or commands).
 pub fn rebuild(source: &Value, name: &str, label: &str) -> Result<Detail> {
+    if let Some(fp) = source.get("face_plate") {
+        // A face plate (see `sf_core::face`): its print, face up; the design's mesh is the
+        // print's, in LDU about its own origin (the engine keeps the placed plate's own mesh).
+        let plate: sf_core::FacePlate = serde_json::from_value(fp.clone())
+            .map_err(|e| CustomError::InvalidShape(format!("face plate source: {e}")))?;
+        let part = crate::side::face_plate(&plate)?;
+        let mesh = stl_to_ldu(&part.stl, |v| {
+            [(v[0] * 2.5) as f32, (-v[2] * 2.5) as f32, (v[1] * 2.5) as f32]
+        })?;
+        // The sockets and the back's bevel print as small bridges and chamfers: only
+        // overhangs above them count (the bosses' plate back, see `supports`).
+        let overhang_mm2 = overhang_area(&part.stl, sf_core::face::SOCKET_DEPTH + 0.1);
+        return Ok(Detail {
+            design: DetailDesign {
+                name: name.into(),
+                label: label.into(),
+                cells: vec![(0, 0)],
+                plates: 1,
+                sockets: Vec::new(),
+                studs: Vec::new(),
+                mesh: decimate(&mesh, DISPLAY_TRIANGLES),
+                kit: None,
+                mount: None,
+                stem: None,
+                source: DetailSource { source: source.clone() },
+            },
+            // Bosses stand under the plate's back: it prints on them, with supports.
+            supports: plate.boss > 0.0 || overhang_mm2 > SUPPORT_AREA_MM2,
+            overhang_mm2,
+            part,
+            kit_prints: Vec::new(),
+        });
+    }
     if let Some(t) = source.get("template").and_then(Value::as_str) {
         let mut params = source.get("params").cloned().unwrap_or_else(|| json!({}));
         // A one-piece design recorded from a kit template stays one piece.
@@ -1147,7 +1180,12 @@ fn assemble(
         ]
     })?;
     let t_dec = std::time::Instant::now();
-    let mesh = decimate(&mesh, DISPLAY_TRIANGLES);
+    // Single-print flower heads share the kit petals' thin curved surfaces.
+    let mesh = if source["template"].as_str().is_some_and(|name| crate::flower::HEADS.contains(&name)) {
+        mesh
+    } else {
+        decimate(&mesh, DISPLAY_TRIANGLES)
+    };
     if trace {
         eprintln!(
             "display mesh: {:.2} s, {} triangles",
