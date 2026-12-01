@@ -732,7 +732,7 @@ impl App {
         let title = self.model().map(|m| m.title.clone()).filter(|t| !t.is_empty());
         self.open_session(ctx, &new_session_dir());
         if let Some(t) = title {
-            self.set_status(format!("New session. {t} is saved: Session › Recent."), false);
+            self.set_status(format!("New session. {t} is saved: File › Recent."), false);
         }
     }
 
@@ -1066,7 +1066,7 @@ impl App {
                     ui.separator();
                     let mut open: Option<PathBuf> = None;
                     let mut choose = false;
-                    let session_menu = ui.menu_button("Session     ", |ui| {
+                    let session_menu = ui.menu_button("File     ", |ui| {
                         if ui.add(egui::Button::new("New session").shortcut_text("Ctrl+N")).clicked() {
                             open = Some(new_session_dir());
                         }

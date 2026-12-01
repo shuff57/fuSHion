@@ -252,7 +252,7 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 
 ## Phase A: locked, rounds 3-6 (owner approved 2026-12-01: "lock the better of rounds 4 and 6")
 
-8. One top bar on every screen: a kit's title, its four tabs and its progress share the bar with Session and Saved models; no second header row (`top_bar`). [same frame everywhere]
+8. One top bar on every screen: a kit's title, its four tabs and its progress share the bar with File and Saved models (the menu was "Session" until Phase C); no second header row (`top_bar`). [same frame everywhere]
 9. Readable text: Small 12 px, Body and Button 14 px, `weak_text_color` grey 156. [readable at a glance]
 10. Full-width buttons have centred labels (`left_text("").right_text("")`, `wide`). [buttons read as buttons]
 11. A build-settings row ("N parts · H mm tall · printed bricks" + Change…) sits directly above the build button. [settings next to the action they affect]
@@ -286,9 +286,9 @@ C1. Paste works everywhere: Ctrl+V outside a text box pastes a picture (image da
 C2. Pasted text is read as meant (`gui/intake.rs` `read_pasted_text`): a quoted, `file://` or `~/` path opens; a link straight to a picture is downloaded (Download / Open the link offered when that fails); words offer "Use as a note to the designer"; each case has its own message under the drop area. [Postel: each wrong kind of input gets its own way forward]
 C3. Files open by content (`load_picture`): misnamed pictures, GIF/BMP/TIFF, SVG (resvg), PDF page 1 (`pdftoppm`), HEIC when a converter exists; anything else gets a message naming the type and its fix, under the drop area, file name only (`unreadable_file_message`). [Postel]
 C4. API key (`clean_key`, `check_key`): label, quotes, spaces and line breaks are dropped on paste; a wrong-shaped key stays in the field, masked with Show, with the service it belongs to and a "Get an Anthropic key" link; Enter saves. [Postel: a rejected key is never lost]
-C5. Standard keys: Esc or × closes a dialog; Ctrl+N starts a new session (the old one is kept and named); Ctrl+O opens a picture; Ctrl+, opens Settings; Enter or Ctrl+Enter sends; editor keys never act behind a dialog; the Session menu shows the shortcuts. [Jakob: standard keys work]
+C5. Standard keys: Esc or × closes a dialog; Ctrl+N starts a new session (the old one is kept and named); Ctrl+O opens a picture; Ctrl+, opens Settings; Enter or Ctrl+Enter sends; editor keys never act behind a dialog; the File menu shows the shortcuts. [Jakob: standard keys work]
 C6. Drop cue: a full-window "Drop to open this picture" with the file types, and the drop area's border lit in neutral. [Jakob: you can see where files go]
-C7. Session and Saved models carry a drawn down chevron. [Jakob: menus look like menus]
+C7. File (was Session) and Saved models carry a drawn down chevron; the menu is named File (owner decision). [Jakob: menus look like menus]
 
 ## Scenes
 
@@ -337,7 +337,7 @@ C7. Session and Saved models carry a drawn down chevron. [Jakob: menus look like
 - (C, S) The wrong-key message runs five lines (C10); the status bar can contradict the rail's error (C09).
 - (C, M) Filament dropdowns can't be typed into to search (B05).
 - (C, S) The free-design viewer lacks the kit's "Drag to rotate · Scroll to zoom" hint (A04).
-- (C, owner) Rename "Session" to "File": both graders asked; owner reviewing both versions.
+- (done) Owner chose 2026-12-01 to rename the "Session" menu to "File" (both graders asked); New session, Open picture…, Open folder… and Recent stay inside it.
 - (B, M) Build plate filament tiles are labelled with part codes; 57 tiles ungrouped in the Brands picker (B07, B08).
 - (B, S) The owl's Colours list doubles up with the product line under each colour (A04).
 - (B, S) "Listed under Colours above" points away from where the user is (B08).
