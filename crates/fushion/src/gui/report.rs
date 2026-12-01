@@ -43,7 +43,7 @@ pub(super) fn swatch_grid(
 }
 
 /// A report row: the label in a fixed column, its value right after it.
-fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
+fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) -> egui::Response {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 18.0), egui::Sense::hover());
         ui.painter().text(
@@ -53,8 +53,9 @@ fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
             egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().weak_text_color(),
         );
-        ui.label(v);
-    });
+        ui.label(v)
+    })
+    .inner
 }
 
 impl App {
@@ -88,7 +89,9 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if resp.clicked() {
-                        self.report_scroll_to = Some(f32::MAX);
+                        // On by most of a screen, keeping a little of what was showing.
+                        self.report_scroll_to = Some(self.report_offset + self.report_view_h * 0.8);
+                        ui.ctx().request_repaint();
                     }
                 });
         }
@@ -99,11 +102,13 @@ impl App {
             area = area.vertical_scroll_offset(y);
         }
         let out = area.show(ui, |ui| {
-            self.edit_section(ui);
             self.report_section(ui);
+            self.edit_section(ui);
             self.filaments_section(ui);
             self.printed_gallery(ui);
         });
+        self.report_offset = out.state.clamped_offset().y;
+        self.report_view_h = out.inner_rect.height();
         let more = out.state.clamped_offset().y + out.inner_rect.height() < out.content_size.y - 4.0;
         if more != self.report_more {
             self.report_more = more;
@@ -338,22 +343,14 @@ impl App {
             kv(ui, "Build", mode);
             if !printed.is_empty() {
                 let unique: std::collections::BTreeSet<&str> = printed.iter().copied().collect();
-                kv(
-                    ui,
-                    "Printed",
-                    format!(
-                        "{} parts, {} different",
-                        printed.len(),
-                        unique.len()
-                    ),
-                );
+                let _ = unique;
             }
         }
         let budget = r.budget.or(s.budget).unwrap_or(self.budget);
         let frac = r.parts as f32 / budget.max(1) as f32;
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{}", r.parts)).size(22.0).strong());
-            ui.label(RichText::new(format!("parts of {budget}")).weak());
+            ui.label(RichText::new(format!("parts (up to {budget})")).weak());
         });
         // Neutral unless over budget: amber is only the main button.
         let bar_col = if frac > 1.0 { ERROR } else { Color32::from_gray(150) };
@@ -366,32 +363,41 @@ impl App {
         kv(
             ui,
             "Size",
-            format!(
-                "{} × {} studs, {:.1} bricks tall",
-                r.size_studs[0],
-                r.size_studs[1],
-                r.size_studs[2] as f32 / 3.0
-            ),
-        );
-        kv(
-            ui,
-            "",
-            RichText::new(format!(
-                "{:.0} × {:.0} × {:.0} mm",
-                r.size_mm[0], r.size_mm[1], r.size_mm[2]
-            ))
-            .weak(),
-        );
+            format!("{:.0} × {:.0} × {:.0} mm", r.size_mm[0], r.size_mm[1], r.size_mm[2]),
+        )
+        .on_hover_text(format!(
+            "{} × {} studs, {:.1} bricks tall",
+            r.size_studs[0],
+            r.size_studs[1],
+            r.size_studs[2] as f32 / 3.0
+        ));
         kv(ui, "Steps", format!("{}", r.steps));
-        kv(ui, "Slopes", format!("{}", r.slopes));
+        // Slopes only mean something for real LEGO builds.
+        if !s.model.as_ref().is_some_and(|m| m.printable || m.placements.iter().any(|p| p.custom.is_some())) {
+            kv(ui, "Slopes", format!("{}", r.slopes));
+        }
 
         section(ui, "Colours");
+        // Each colour with the spool that prints it, so the two lists never have
+        // to be matched up by memory.
+        let plan = self.filaments.cache.as_ref().map(|c| &c.2);
         for c in &r.colors {
             ui.horizontal(|ui| {
                 swatch(ui, palette.rgb(c.code), 14.0, false);
                 ui.label(&c.color);
                 ui.label(RichText::new(format!("× {}", c.parts)).weak());
             });
+            if let Some(sp) = plan.and_then(|p| p.spools.iter().find(|sp| sp.colours.iter().any(|(n, _)| n == &c.color))) {
+                let d = sp.colours.iter().find(|(n, _)| n == &c.color).map_or(0.0, |x| x.1);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(22.0);
+                    ui.label(RichText::new(format!("{} {} · {}", sp.filament.brand, sp.filament.name, super::filaments::match_words(d))).small().weak())
+                        .on_hover_text(format!("{} · colour difference {d:.1}", sp.filament.material));
+                    if !sp.filament.url.is_empty() {
+                        ui.hyperlink_to(RichText::new("shop").small().underline(), &sp.filament.url);
+                    }
+                });
+            }
         }
 
         section(ui, "Structure");
@@ -450,9 +456,9 @@ impl App {
         let has_model = s.model.is_some();
         ui.label(RichText::new("Export").size(16.0).strong());
         let what = if sf_agent::custom::ENABLED {
-            "LDraw model, parts list (CSV), BrickLink wanted list, and STL/3MF files for parts that need printing."
+            "Print files, a parts list and the 3D model, saved to a folder."
         } else {
-            "LDraw model, parts list (CSV) and BrickLink wanted list."
+            "The 3D model and a parts list to order, saved to a folder."
         };
         ui.label(RichText::new(what).small().weak());
         ui.add_space(2.0);

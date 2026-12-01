@@ -6,7 +6,6 @@ use super::worker::Backend;
 use super::{ACCENT, App, ChatKind, ERROR, OK};
 use egui::{Color32, RichText};
 
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(super) fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
@@ -186,7 +185,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{} parts · {} mm tall · {}",
+                        "Up to {} parts · {} mm tall · {}",
                         self.budget,
                         self.height_mm,
                         if self.print_mode { "printed bricks" } else { "LEGO parts" }
@@ -218,7 +217,7 @@ impl App {
                     .left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)),
                 );
                 if setup.clicked() {
-                    self.settings_open = true;
+                    self.designer_open = true;
                 }
                 ui.add_space(4.0);
             }
@@ -236,8 +235,11 @@ impl App {
             } else {
                 egui::Button::new(action)
             };
-            // Without a picture there is nothing to build: no dead button, just the next step.
-            let design = if has_image {
+            // Without a picture or a designer there is nothing to build: no dead
+            // button, just the reason and the next step.
+            let design = if has_image && !backend_ok && !busy {
+                ui.label(RichText::new("Building needs a designer: set one up above.").small().weak())
+            } else if has_image {
                 ui.add_enabled(ready, button.left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)))
             } else {
                 ui.label(RichText::new("Open a picture, then build it into printable bricks.").small().weak())
@@ -289,7 +291,7 @@ impl App {
                     .show(ui, |ui| {
                         if self.chat.is_empty() {
                             ui.label(
-                                RichText::new("Claude's notes and your edits appear here.")
+                                RichText::new("The designer's notes and your edits appear here.")
                                     .weak()
                                     .small(),
                             );
@@ -342,9 +344,29 @@ impl App {
         });
 
         self.settings_window(&ctx);
+        self.designer_window(&ctx);
     }
 
     /// Is the chosen designer ready to run on this machine?
+    /// Keep the chosen designer if it works; otherwise take the first that does
+    /// (API, Claude Code, Codex). With none installed, the API one, whose key can be
+    /// entered right in the dialog. Never leaves an uninstalled one selected.
+    pub(super) fn pick_working_designer(&mut self) {
+        if self.backend_ready() || self.busy.is_some() {
+            return;
+        }
+        let ready = [
+            (Backend::Api, self.api_status.is_ok()),
+            (Backend::ClaudeCode, self.cc_status == Some(true)),
+            (Backend::Codex, self.codex_status == Some(true)),
+        ];
+        if let Some((b, _)) = ready.iter().find(|(_, ok)| *ok) {
+            self.backend = *b;
+        } else if self.cc_status.is_some() && self.codex_status.is_some() {
+            self.backend = Backend::Api;
+        }
+    }
+
     pub(super) fn backend_ready(&self) -> bool {
         match self.backend {
             Backend::Api => self.api_status.is_ok(),
@@ -486,23 +508,186 @@ impl App {
             ui.label(RichText::new("Saved").small().color(OK));
         }
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Effort").small().weak());
-            for e in EFFORTS {
-                if ui
-                    .add(egui::Button::selectable(self.effort == e, e).frame_when_inactive(true))
-                    .on_hover_text("Higher effort thinks longer.")
-                    .clicked()
-                {
-                    self.effort = e.to_string();
+        // How hard it thinks, in plain words, once there is a key to use it with.
+        if self.api_status.is_ok() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Effort").small().weak());
+                for (label, e) in [("Faster", "low"), ("Balanced", "medium"), ("Best", "high")] {
+                    if ui
+                        .add(egui::Button::selectable(self.effort == e, label).frame_when_inactive(true))
+                        .on_hover_text("Best thinks longest.")
+                        .clicked()
+                    {
+                        self.effort = e.to_string();
+                    }
                 }
+            });
+        }
+        });
+    }
+
+    /// Who designs: the three choices, each with what it still needs and the fix in place.
+    fn designer_section(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some() || self.brickifying;
+        section(ui, "Designer");
+        ui.label(
+            RichText::new(
+                "Who turns the picture into a model. fuSHion picks one that works on \
+                 this computer.",
+            )
+            .small()
+            .weak(),
+        );
+        let api_ok = self.api_status.is_ok();
+        // Selected only when it works or the user picked it: never an uninstalled default.
+        let shown = (self.backend_ready() || self.backend_chosen).then_some(self.backend);
+        if shown.is_none() && self.cc_status.is_some() && self.codex_status.is_some() {
+            ui.label(RichText::new("None is ready on this computer yet. Pick one to connect it.").strong());
+        }
+        let _cc_ok = self.cc_status == Some(true);
+        let _codex_ok = self.codex_status == Some(true);
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui
+                .add(
+                    egui::RadioButton::new(
+                        shown == Some(Backend::Api),
+                        "Best quality — Claude API (your key)",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::Api;
+                self.backend_chosen = true;
+            }
+            if !api_ok {
+                help_line(ui, "Not connected yet. Choose it to add your API key.");
+            }
+            // The API designer's key and effort show once it is the chosen one,
+            // so the three choices fit a laptop screen.
+            if shown == Some(Backend::Api) {
+                self.api_options(ui);
+            }
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::RadioButton::new(
+                        shown == Some(Backend::ClaudeCode),
+                        "Included with your Claude subscription — Claude Code",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::ClaudeCode;
+                self.backend_chosen = true;
+            }
+            match self.cc_status {
+                None => {
+                    help_line(ui, "Checking whether Claude Code is installed…");
+                }
+                Some(false) => {
+                    help_line(ui, "Claude Code isn't installed on this computer yet.")
+                        .on_hover_text("The `claude` command was not found.");
+                    self.install_row(ui, "https://claude.com/claude-code");
+                }
+                Some(true) => {}
+            }
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::RadioButton::new(
+                        shown == Some(Backend::Codex),
+                        "Included with your ChatGPT subscription — Codex",
+                    ),
+                )
+                .clicked()
+            {
+                self.backend = Backend::Codex;
+                self.backend_chosen = true;
+            }
+            match self.codex_status {
+                None => {
+                    help_line(ui, "Checking whether Codex is installed…");
+                }
+                Some(false) => {
+                    help_line(ui, "Codex isn't installed on this computer yet.")
+                        .on_hover_text("The `codex` command was not found.");
+                    self.install_row(ui, "https://github.com/openai/codex");
+                }
+                Some(true) => {}
             }
         });
+
+    }
+
+    /// How to install a designer, and a re-check that finds it without restarting.
+    fn install_row(&mut self, ui: &mut egui::Ui, url: &str) {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.hyperlink_to(RichText::new("How to install").small().underline(), url);
+            if ui
+                .add(egui::Button::new(RichText::new("Check again").small()).min_size(egui::vec2(0.0, 28.0)))
+                .on_hover_text("Look for it again now; no restart needed")
+                .clicked()
+            {
+                self.cc_status = None;
+                self.codex_status = None;
+                self.worker.probe_claude_code(ui.ctx().clone());
+            }
         });
+    }
+
+    /// "Set up a designer…": just the designer choices, centred over a dimmed window.
+    pub(super) fn designer_window(&mut self, ctx: &egui::Context) {
+        if !self.designer_open {
+            return;
+        }
+        let mut close = false;
+        let mut start_build = false;
+        let modal = egui::Modal::new(egui::Id::unique("designer-setup"))
+            .backdrop_color(Color32::from_black_alpha(200))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(RichText::new("Set up a designer").size(16.0).strong());
+                ui.label(RichText::new("Pick who turns your picture into a model. Building starts once one is ready.").small().weak());
+                ui.separator();
+                ui.spacing_mut().interact_size.y = 32.0;
+                self.designer_section(ui);
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ready = self.backend_ready();
+                    // Ready with a picture in: go straight on to the build it was opened for.
+                    let build_now = ready && self.source_tex.is_some() && self.busy.is_none() && self.model().is_none();
+                    let label = if build_now { "Build printable bricks" } else if ready { "Done" } else { "Close" };
+                    let button = if ready {
+                        egui::Button::new(RichText::new(label).strong().color(Color32::from_rgb(25, 20, 12))).fill(ACCENT)
+                    } else {
+                        egui::Button::new(label)
+                    };
+                    if ui.add(button.min_size(egui::vec2(96.0, 34.0))).clicked() {
+                        close = true;
+                        if build_now {
+                            start_build = true;
+                        }
+                    }
+                });
+            });
+        if close || modal.should_close() {
+            self.designer_open = false;
+        }
+        if start_build {
+            let now = ctx.input(|i| i.time);
+            self.start_turn(ctx, String::new(), true, now);
+        }
     }
 
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy.is_some() || self.brickifying;
+        // Until a designer works, choosing one is the first thing to do here.
+        let designer_first = !self.backend_ready();
+        if designer_first {
+            self.designer_section(ui);
+            ui.add_space(10.0);
+        }
         // Desktop-size targets and slider rails that show against the dialog.
         ui.spacing_mut().interact_size.y = 32.0;
         ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_gray(78);
@@ -550,109 +735,47 @@ impl App {
         {
             self.set_status(e, true);
         }
-        let r = ui
-            .add_enabled(
-                !busy && self.print_mode,
-                egui::Checkbox::new(&mut self.curves, "Cut bricks to curves"),
-            )
-            .on_hover_text(
-                "Off (normal): the body is built from straight bricks that step around \
-                 curves, like real LEGO. Only details (petals, leaves, eyes, beaks) get \
-                 custom shapes.\n\
-                 On: body bricks are also cut to the true curved surface (slower export).",
+        // Expert build options: closed by default, so Parts, Height and printing
+        // are all a first-time user has to read.
+        egui::CollapsingHeader::new(RichText::new("Advanced").strong())
+            .id_salt("settings-advanced")
+            .show_background(true)
+            .default_open(false)
+            .show(ui, |ui| {
+            let r = ui
+                .add_enabled(
+                    !busy && self.print_mode,
+                    egui::Checkbox::new(&mut self.curves, "Cut bricks to curves"),
+                )
+                .on_hover_text(
+                    "Off (normal): the body is built from straight bricks that step around \
+                     curves, like real LEGO. Only details (petals, leaves, eyes, beaks) get \
+                     custom shapes.\n\
+                     On: body bricks are also cut to the true curved surface (slower export).",
+                );
+            if r.changed()
+                && let Err(e) = self.session_curves_sync()
+            {
+                self.set_status(e, true);
+            }
+            ui.add_enabled(
+                !busy,
+                egui::Checkbox::new(&mut self.preview_only, "Stop at shape preview"),
             );
-        if r.changed()
-            && let Err(e) = self.session_curves_sync()
-        {
-            self.set_status(e, true);
-        }
-        ui.add_enabled(
-            !busy,
-            egui::Checkbox::new(&mut self.preview_only, "Stop at shape preview"),
-        );
-        if ui
-            .add_enabled(
-                self.preview_tex.is_some(),
-                egui::Button::new("View shape preview"),
-            )
-            .clicked()
-        {
-            self.show_preview = true;
-        }
-
-        ui.add_space(10.0);
-        section(ui, "Designer");
-        ui.label(
-            RichText::new(
-                "Who turns the picture into a model. fuSHion starts with the first one \
-                 set up on this computer.",
-            )
-            .small()
-            .weak(),
-        );
-        let api_ok = self.api_status.is_ok();
-        let _cc_ok = self.cc_status == Some(true);
-        let _codex_ok = self.codex_status == Some(true);
-        ui.add_enabled_ui(!busy, |ui| {
             if ui
-                .add(
-                    egui::RadioButton::new(
-                        self.backend == Backend::Api,
-                        "Best quality — Claude API (your key)",
-                    ),
+                .add_enabled(
+                    self.preview_tex.is_some(),
+                    egui::Button::new("View shape preview"),
                 )
                 .clicked()
             {
-                self.backend = Backend::Api;
+                self.show_preview = true;
             }
-            if !api_ok {
-                help_line(ui, "Not connected yet. Choose it to add your API key.");
-            }
-            // The API designer's key and effort show once it is the chosen one,
-            // so the three choices fit a laptop screen.
-            if self.backend == Backend::Api {
-                self.api_options(ui);
-            }
+            });
+        if !designer_first {
             ui.add_space(10.0);
-            if ui
-                .add(
-                    egui::RadioButton::new(
-                        self.backend == Backend::ClaudeCode,
-                        "Included with your Claude subscription — Claude Code",
-                    ),
-                )
-                .clicked()
-            {
-                self.backend = Backend::ClaudeCode;
-            }
-            match self.cc_status {
-                None => {
-                    help_line(ui, "Checking whether Claude Code is installed…");
-                }
-                Some(false) => {
-                    help_line(ui, "Claude Code isn't set up on this computer yet. Install it, then reopen fuSHion.")
-                        .on_hover_text("The `claude` command was not found.");
-                }
-                Some(true) => {}
-            }
-            ui.add_space(10.0);
-            if ui
-                .add(
-                    egui::RadioButton::new(
-                        self.backend == Backend::Codex,
-                        "Included with your ChatGPT subscription — Codex",
-                    ),
-                )
-                .clicked()
-            {
-                self.backend = Backend::Codex;
-            }
-            if self.codex_status == Some(false) {
-                help_line(ui, "Codex isn't set up on this computer yet. Install it, then reopen fuSHion.")
-                    .on_hover_text("The `codex` command was not found.");
-            }
-        });
-
+            self.designer_section(ui);
+        }
     }
 }
 

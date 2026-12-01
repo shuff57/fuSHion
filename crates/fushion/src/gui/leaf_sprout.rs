@@ -34,6 +34,8 @@ pub(super) struct LeafSprout {
     /// the setup is too tall for the window), and how tall they were last frame.
     actions_pinned: bool,
     actions_h: f32,
+    /// Step 3's part codes shown in its card.
+    codes_open: bool,
 }
 
 impl Default for LeafSprout {
@@ -51,6 +53,7 @@ impl Default for LeafSprout {
             last_build_secs: None,
             actions_pinned: false,
             actions_h: 0.0,
+            codes_open: false,
         }
     }
 }
@@ -129,8 +132,8 @@ const STAGES: [(&str, &str, &str); STEP_COUNT as usize] = [
     (
         "Stand it up",
         "Set the three feet on the display base, three studs apart. Build \
-         the body from the bottom row up to the top; the kit's parts sheet \
-         (its “swap map”) shows where each piece goes.",
+         the body from the bottom row up to the top; its part codes \
+         (shown in this step) say where each piece goes.",
         "Kit codes: rows B01 to B12, feet first.",
     ),
     (
@@ -265,9 +268,9 @@ impl LeafSprout {
         let total = usize::from(STEP_COUNT);
         let all_done = self.checklist.all_done();
         let label = if all_done {
-            "Assembly done".to_owned()
+            "Checklist done".to_owned()
         } else {
-            format!("Assembly {done}/{total}")
+            format!("Checklist {done}/{total}")
         };
         let font = egui::FontId::proportional(11.0);
         let galley = ui
@@ -432,56 +435,15 @@ impl LeafSprout {
             return;
         }
         let Some(review) = &self.review else { return };
-        section(ui, "Slicer");
+        // Save first (the main action), with the one thing to do before it; the
+        // optional slicer comes after, as a smaller line.
+        ui.label(
+            RichText::new("Print the two fit tests first: Instructions, step 1.")
+                .small()
+                .weak(),
+        );
+        ui.add_space(4.0);
         let slicer = self.print_setup.slicer();
-        match &slicer {
-            Some(chosen) => {
-                let name = chosen.label();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&name).strong());
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new("Change…")
-                                        .min_size(egui::vec2(0.0, 32.0)),
-                                )
-                                .clicked()
-                            {
-                                self.status = Some(Status::from_chooser(
-                                    self.print_setup.choose_slicer(),
-                                ));
-                            }
-                        },
-                    );
-                });
-                ui.label(
-                    RichText::new("Saving also opens the plate in this slicer.")
-                        .small()
-                        .weak(),
-                );
-            }
-            None => {
-                ui.label(
-                    RichText::new(
-                        "No slicer chosen yet — 3MF files still save normally.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                if ui
-                    .add(wide(ui, egui::Button::new("Choose slicer…")))
-                    .clicked()
-                {
-                    self.status = Some(Status::from_chooser(
-                        self.print_setup.choose_slicer(),
-                    ));
-                }
-            }
-        }
-        ui.add_space(10.0);
-
         let (send, export) = match &slicer {
             Some(chosen) => {
                 let label = format!("Save & open in {}", chosen.label());
@@ -495,18 +457,25 @@ impl LeafSprout {
             None => {
                 let export =
                     ui.add(wide(ui, primary_button("Save 3MF…"))).clicked();
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Pick the folder and the file is saved there. Choose a \
-                         slicer above to open it in one step next time.",
-                    )
-                    .small()
-                    .weak(),
-                );
                 (false, export)
             }
         };
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let text = match &slicer {
+                Some(chosen) => format!("Opens in {}", chosen.label()),
+                None => "Open it in a slicer next time:".to_owned(),
+            };
+            ui.label(RichText::new(text).small().weak());
+            let label = if slicer.is_some() { "Change…" } else { "Choose slicer…" };
+            if ui
+                .add(egui::Button::new(label).min_size(egui::vec2(0.0, 32.0)))
+                .on_hover_text("Saving then opens the plate in that slicer in one step")
+                .clicked()
+            {
+                self.status = Some(Status::from_chooser(self.print_setup.choose_slicer()));
+            }
+        });
 
         if export || (send && slicer.is_some()) {
             let destination = rfd::FileDialog::new()
@@ -815,8 +784,27 @@ impl LeafSprout {
                             })
                             .inner
                         };
-                        let extra: Option<&mut dyn FnMut(&mut egui::Ui) -> bool> =
-                            if kit.is_some() { Some(&mut fit_tests) } else { None };
+                        // Step 3 needs the kit's part codes: shown in the step, on request.
+                        let codes_open = &mut self.codes_open;
+                        let codes = STAGES[usize::from(step - 1)].2;
+                        let mut part_codes = |ui: &mut egui::Ui| -> bool {
+                            let label = if *codes_open { "Hide part codes" } else { "Show part codes" };
+                            let r = ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, 32.0)));
+                            if r.clicked() {
+                                *codes_open = !*codes_open;
+                            }
+                            if *codes_open {
+                                ui.label(RichText::new(codes).small().color(egui::Color32::from_gray(190)));
+                            }
+                            r.hovered()
+                        };
+                        let extra: Option<&mut dyn FnMut(&mut egui::Ui) -> bool> = if kit.is_some() {
+                            Some(&mut fit_tests)
+                        } else if step == 3 {
+                            Some(&mut part_codes)
+                        } else {
+                            None
+                        };
                         if checklist_step(ui, step, done_now, next == Some(step), title, plain, extra) {
                             self.checklist.toggle(step);
                         }

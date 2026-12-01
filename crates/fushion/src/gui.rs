@@ -221,6 +221,9 @@ pub struct App {
     /// The report column scrolls past its bottom edge (last frame), and a requested scroll.
     report_more: bool,
     report_scroll_to: Option<f32>,
+    /// Last frame's report scroll position and visible height.
+    report_offset: f32,
+    report_view_h: f32,
     /// A running export (custom parts make it take a few seconds).
     export_task: Option<ExportSlot>,
     shot: Option<Shot>,
@@ -228,6 +231,10 @@ pub struct App {
     debug_click: Option<egui::Pos2>,
     /// Screenshot mode: open the settings window.
     settings_open: bool,
+    /// "Set up a designer…": the focused designer dialog.
+    designer_open: bool,
+    /// The user picked a designer themselves (shown selected even before it is ready).
+    backend_chosen: bool,
 }
 
 /// Where a background export leaves its result.
@@ -371,9 +378,13 @@ impl App {
             export_review: None,
             report_more: false,
             report_scroll_to: None,
+            report_offset: 0.0,
+            report_view_h: 0.0,
             export_task: None,
             debug_click: None,
             settings_open: false,
+            designer_open: false,
+            backend_chosen: false,
             shot: opts.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
@@ -682,12 +693,13 @@ impl App {
     fn handle_worker(&mut self, ctx: &egui::Context, now: f64) {
         while let Ok(msg) = self.worker.rx.try_recv() {
             match msg {
-                worker::Msg::CodexAvailable(ok) => self.codex_status = Some(ok),
+                worker::Msg::CodexAvailable(ok) => {
+                    self.codex_status = Some(ok);
+                    self.pick_working_designer();
+                }
                 worker::Msg::ClaudeCodeAvailable(ok) => {
                     self.cc_status = Some(ok);
-                    if !ok && self.backend == Backend::ClaudeCode && self.api_status.is_ok() {
-                        self.backend = Backend::Api;
-                    }
+                    self.pick_working_designer();
                 }
                 worker::Msg::Event(e) => {
                     use sf_agent::claude_api::Event;
@@ -921,10 +933,13 @@ impl App {
                         {
                             open = Some(d);
                         }
-                        ui.separator();
-                        ui.label(RichText::new("Recent").small().weak());
+                        let recent = recent_sessions();
+                        if !recent.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Recent").small().weak());
+                        }
                         let current = self.session.as_ref().map(|s| s.dir.clone());
-                        for (p, t) in recent_sessions().into_iter().take(12) {
+                        for (p, t) in recent.into_iter().take(12) {
                             let name = p
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -971,7 +986,8 @@ impl App {
                     // screen has the same frame.
                     if self.leaf_sprout.open {
                         ui.separator();
-                        ui.label(RichText::new("Leaf Sprout R05").strong().size(15.0));
+                        ui.label(RichText::new("Leaf Sprout").strong().size(15.0))
+                            .on_hover_text("Print kit revision R05");
                         ui.add_space(4.0);
                         self.leaf_sprout.tabs(ui);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1003,19 +1019,6 @@ impl App {
                             ui.label(RichText::new("Ready").weak());
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.res.meshes.is_procedural() {
-                            ui.label(
-                                RichText::new("Showing simplified part shapes")
-                                    .weak()
-                                    .small(),
-                            )
-                            .on_hover_text(
-                                "Run `fushion sync` once to download the detailed LDraw \
-                                 parts. Models and exports are the same either way.",
-                            );
-                        }
-                    });
                 });
             });
     }

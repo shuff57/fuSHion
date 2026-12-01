@@ -228,6 +228,7 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 |---|---|---|---|---|---|---|
 | A, layout (rounds 0-2, plateau) | 4.95 | 5.6 | 6.4 | 6.0 | 2026-12-01 | fd7691c |
 | A, extra rounds 3-6 (20 scenes, both sizes) | 6.0 | 7.3 (r6) | Opus #2 7.2 (r6) | 7.25 | 2026-12-01 | see git log "UX council Phase A, rounds 3-6" |
+| B, decisions and memory (rounds 0-2, plateau; two Opus) | 5.85 | 6.6 | Opus #2 6.6 | 6.6 | 2026-12-01 | see git log "UX council Phase B" |
 
 ## Phase A: locked (owner approved 2026-12-01)
 
@@ -262,6 +263,18 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 17. The fit-test save buttons live inside the step-1 card (only there; clicking them does not tick the step). [the files sit where the step needs them]
 18. Where the report continues, a 32 px "More below" strip of its own (drawn chevron) sits above the pinned Export and scrolls the report. [a cut list reads as more, not broken]
 
+## Phase B: locked (owner approved 2026-12-01: "Approve, lock and commit")
+
+Rounds: 5.85 → 6.35 → 6.6 (two Opus graders; plateau). Scenes A01-A20 plus B01-B08.
+
+B1. Designer setup is fixed where it blocks: with a picture and no designer, the amber **Set up a designer…** opens a focused window; each option has How to install and Check again; the first working designer is picked automatically; nothing uninstalled shows selected; once one works the footer becomes **Build printable bricks** (`designer_window`, `pick_working_designer`). [setup fixed where it blocks]
+B2. A blocked action shows a one-line reason in its place ("Building needs a designer: set one up above."), never a dead button. [a blocked action says why]
+B3. Settings: Parts first; the designer section comes first while none works; curves, preview-only and view preview sit under a closed **Advanced**; Effort appears only once an API key works, as Faster / Balanced / Best (`settings_body`, `api_options`). [few choices up front]
+B4. Plain words: the kit is "Leaf Sprout" (revision on hover), plain Export text, "Checklist N/5", match words ("exact match", "rough match"), colour credit on hover; no swap map, no empty Recent, no simplified-shapes notice; the spool list is replaced by the filament line under each colour. [nothing to decode]
+B5. The report comes first, then Edit; "N parts (up to M)"; size in mm (studs on hover); Slopes only for LEGO builds (`report.rs`). [result first]
+B6. Build plate: Save comes first with "Print the two fit tests first: Instructions, step 1."; the slicer is a small line after it (`plate_actions`). [main action first]
+B7. Instructions step 3 holds "Show part codes" in its own card (`codes_open`). [shown where needed]
+
 ## Scenes
 
 | ID | Screen and state | How it is reached |
@@ -278,6 +291,14 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 | A10 | Narrow 1024 × 720, first run | empty, 1024 × 720 screen |
 | A11 | Owl built, Export to folder… pressed (check-before-export dialog) | owl session, click Export |
 | A12-A20 | Laptop 1366 × 768 repeats of A01, A02, A03, A04, A05, A06, A07, A08, A11 | same states at 1366 × 768 |
+| B01 | Owl picture opened, no designer installed | `owlnew` session |
+| B02 | B01 after Set up a designer… | click Set up a designer… |
+| B03 | Session menu open | empty session, click Session |
+| B04 | Saved models menu open | empty session, click Saved models |
+| B05 | Kit Build plate, a filament colour's list open | seeded, Build plate, click a filament |
+| B06 | Kit Build plate, filament filter open | seeded, Build plate, click the filter |
+| B07 | Owl built, spool list open | owl, More below, click Spools |
+| B08 | Owl built, Brands picker open | owl, More below, click Brands… |
 
 ## Choices already decided (don't reopen as new findings)
 
@@ -287,6 +308,11 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 
 ## Still open
 
+- (B, M) Build plate filament tiles are labelled with part codes; 57 tiles ungrouped in the Brands picker (B07, B08).
+- (B, S) The owl's Colours list doubles up with the product line under each colour (A04).
+- (B, S) "Listed under Colours above" points away from where the user is (B08).
+- (B, S) Fit tests live on the Instructions tab while the Build plate tells you to print them first (A07).
+- (B, S) The build-settings row clips at 1440 × 1050 first run (A01); "400 to 60 parts" is not explained (A04).
 - (M) Kit and free-design viewers are still framed differently (inset panel + hint vs full-bleed pill; kit lacks Edges). Both Opus graders, round 6.
 - (S) Status bar missing on the kit's Assembly, Build plate and Instructions tabs.
 - (M) Edit tools (Select/Add part/Undo) sit in the report column, far from the viewer.

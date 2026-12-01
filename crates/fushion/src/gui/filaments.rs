@@ -13,7 +13,7 @@ pub(super) struct Filaments {
     pub prefs: FilamentPrefs,
     pub picker_open: bool,
     search: String,
-    cache: Option<((Option<SystemTime>, FilamentPrefs), Vec<ColourFilaments>, SpoolPlan)>,
+    pub(super) cache: Option<((Option<SystemTime>, FilamentPrefs), Vec<ColourFilaments>, SpoolPlan)>,
     error: Option<String>,
 }
 
@@ -105,7 +105,8 @@ fn match_row(ui: &mut egui::Ui, m: &Match, picked: bool) -> bool {
             ui.add(egui::Label::new(RichText::new(format!("{} {}", f.brand, f.name)).strong()).wrap())
                 .on_hover_text(format!("{} {}", f.brand, f.name));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} · dE {:.1} {}", f.material, m.delta_e, m.closeness())).small().weak());
+                ui.label(RichText::new(format!("{} · {}", f.material, match_words(m.delta_e))).small().weak())
+                .on_hover_text(format!("Colour difference {:.1} (CIEDE2000)", m.delta_e));
                 if !f.url.is_empty() {
                     ui.hyperlink_to(RichText::new("shop").small().underline(), &f.url).on_hover_text(&f.url);
                 }
@@ -124,6 +125,15 @@ fn match_row(ui: &mut egui::Ui, m: &Match, picked: bool) -> bool {
         });
     });
     pick
+}
+
+/// "exact match", "very close match", … in plain words for a colour difference.
+pub(super) fn match_words(delta_e: f64) -> String {
+    match fil::closeness(delta_e) {
+        "same" => "exact match".to_owned(),
+        "far" => "rough match".to_owned(),
+        w => format!("{w} match"),
+    }
 }
 
 impl App {
@@ -185,38 +195,12 @@ impl App {
             if let Some(e) = &f.error {
                 ui.label(RichText::new(e).color(super::ERROR).small());
             }
-            // The spools to buy.
-            for sp in &plan.spools {
-                let fl = sp.filament;
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    swatch(ui, fl.rgb, 18.0, false).on_hover_text(fl.hex());
-                    ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add(egui::Label::new(RichText::new(format!("{} {}", fl.brand, fl.name)).strong()).wrap())
-                            .on_hover_text(format!("{} {}", fl.brand, fl.name));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&fl.material).small().weak());
-                            if !fl.url.is_empty() {
-                                ui.hyperlink_to(RichText::new("shop").small().underline(), &fl.url).on_hover_text(&fl.url);
-                            }
-                        });
-                    });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.add_space(22.0);
-                    for (name, d) in &sp.colours {
-                        let rgb = list.iter().find(|c| &c.suggestion.colour == name).map_or([128, 128, 128], |c| c.suggestion.rgb);
-                        swatch(ui, rgb, 10.0, false);
-                        ui.label(RichText::new(format!("{name} · dE {d:.1}")).small())
-                            .on_hover_text(fil::closeness(*d));
-                    }
-                });
-            }
+            // Which filament prints each colour is shown once, on that colour's row in
+            // Colours above; here are only the controls that change it.
+            ui.label(RichText::new("Each colour's filament is listed under Colours above.").small().weak());
             if plan.worst > fil::MERGE_TOLERANCE {
                 ui.label(
-                    RichText::new(format!("Some colours are {:.0} dE off: allow more spools to keep them apart.", plan.worst))
+                    RichText::new("Some colours are a rough match: allow more spools to keep them apart.".to_string())
                         .small()
                         .color(super::ERROR),
                 );
@@ -257,7 +241,7 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new(fil::ATTRIBUTION).small().weak());
+            ui.label(RichText::new("About these colours").small().weak().underline()).on_hover_text(fil::ATTRIBUTION);
         });
         if open_picker {
             self.filaments.picker_open = true;
