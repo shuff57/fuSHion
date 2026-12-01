@@ -355,6 +355,8 @@ impl LeafSprout {
             ] {
                 if tab(ui, label, self.view == view).clicked() {
                     self.view = view;
+                    // The bar was drawn before the click: redraw so the underline follows it.
+                    ui.ctx().request_repaint();
                 }
             }
         });
@@ -555,15 +557,15 @@ impl LeafSprout {
         match self.view {
             KitView::Design => return false,
             KitView::Assembly => {
-                ui.label(RichText::new("Leaf Sprout R05").size(18.0).strong());
-                ui.label(RichText::new("43 pieces and a display base").weak());
+                ui.label(RichText::new("Assembly").size(18.0).strong());
+                ui.label(RichText::new("All 43 pieces and the display base, assembled.").weak());
             }
             KitView::BuildPlate => {
                 ui.label(RichText::new("Build plate").size(18.0).strong());
                 ui.label(RichText::new("Size, colors, and the file you print.").weak());
             }
             KitView::Instructions => {
-                ui.label(RichText::new("Print files").size(18.0).strong());
+                ui.label(RichText::new("Instructions").size(18.0).strong());
                 ui.label(
                     RichText::new("Save what you print, then follow the five build stages.")
                         .weak(),
@@ -583,16 +585,25 @@ impl LeafSprout {
         if self.view != KitView::Instructions {
             section(ui, "Scale");
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !building,
+                // A stepper: − value +, so the scale reads as something you adjust.
+                let before = self.percent;
+                ui.add_enabled_ui(!building, |ui| {
+                    if ui.add(egui::Button::new("−").min_size(egui::vec2(32.0, 32.0))).on_hover_text("5% smaller").clicked() {
+                        self.percent = self.percent.saturating_sub(5).max(MIN_SCALE);
+                    }
+                    ui.add_sized(
+                        egui::vec2(72.0, 32.0),
                         egui::DragValue::new(&mut self.percent)
                             .range(MIN_SCALE..=MAX_SCALE)
                             .speed(1)
                             .suffix("%"),
                     )
-                    .changed()
-                {
+                    .on_hover_text("Drag or type a scale");
+                    if ui.add(egui::Button::new("+").min_size(egui::vec2(32.0, 32.0))).on_hover_text("5% larger").clicked() {
+                        self.percent = (self.percent + 5).min(MAX_SCALE);
+                    }
+                });
+                if self.percent != before {
                     self.status = None;
                 }
             });
@@ -692,24 +703,6 @@ impl LeafSprout {
                         "Save print kit…",
                         (KIT_NAME, "zip", "leaf-sprout-print-kit"),
                     );
-                    ui.collapsing("Individual fit-test files", |ui| {
-                        export_button(
-                            ui,
-                            kit,
-                            &mut self.status,
-                            false,
-                            "Save split-tube test…",
-                            (SAMPLE_NAME, "stl", "leaf-sprout-l2-2x4"),
-                        );
-                        export_button(
-                            ui,
-                            kit,
-                            &mut self.status,
-                            false,
-                            "Save 1×2 grip test…",
-                            (POST_BRICK_NAME, "stl", "leaf-sprout-e3-1x2"),
-                        );
-                    });
                 }
             }
         }
@@ -724,6 +717,16 @@ impl LeafSprout {
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {
+                    // A readable line length, centred: the checklist is a column, not the window.
+                    let w = ui.available_width();
+                    let col = w.min(860.0);
+                    ui.add_space(0.0);
+                    ui.set_max_width(w);
+                    let pad = ((w - col) / 2.0).max(0.0);
+                    ui.horizontal_top(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                    ui.set_width(col);
                     ui.label(RichText::new("Build and print").size(18.0).strong());
                     ui.label(
                         RichText::new(
@@ -737,7 +740,7 @@ impl LeafSprout {
                     let all_done = self.checklist.all_done();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Assembly checklist").strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        {
                             // Quiet until every stage is done: the one orange
                             // thing on this page is the save action.
                             ui.label(
@@ -749,8 +752,9 @@ impl LeafSprout {
                                         egui::Color32::from_gray(200)
                                     }),
                             );
-                        });
+                        }
                     });
+                    ui.visuals_mut().extreme_bg_color = egui::Color32::from_gray(58);
                     ui.add(
                         egui::ProgressBar::new(done as f32 / f32::from(STEP_COUNT))
                             .desired_height(6.0)
@@ -792,12 +796,31 @@ impl LeafSprout {
                         .weak(),
                     );
                     ui.add_space(8.0);
+                    let next = (1..=STEP_COUNT).find(|step| !self.checklist.is_done(*step));
                     for (index, (title, plain, _)) in STAGES.iter().enumerate() {
                         let step = index as u8 + 1;
-                        if checklist_step(ui, step, self.checklist.is_done(step), title, plain) {
+                        // Step 1 prints the two fit tests: their files sit inside its card.
+                        let done_now = self.checklist.is_done(step);
+                        let kit = match &self.state {
+                            State::Built { kit, .. } if step == 1 => Some(kit),
+                            _ => None,
+                        };
+                        let status = &mut self.status;
+                        let mut fit_tests = |ui: &mut egui::Ui| -> bool {
+                            let Some(kit) = kit else { return false };
+                            ui.horizontal(|ui| {
+                                let a = fit_test_button(ui, kit, status, "Save split-tube test…", (SAMPLE_NAME, "stl", "leaf-sprout-l2-2x4"));
+                                let b = fit_test_button(ui, kit, status, "Save 1×2 grip test…", (POST_BRICK_NAME, "stl", "leaf-sprout-e3-1x2"));
+                                a || b
+                            })
+                            .inner
+                        };
+                        let extra: Option<&mut dyn FnMut(&mut egui::Ui) -> bool> =
+                            if kit.is_some() { Some(&mut fit_tests) } else { None };
+                        if checklist_step(ui, step, done_now, next == Some(step), title, plain, extra) {
                             self.checklist.toggle(step);
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                     }
                     if all_done {
                         all_done_card(ui);
@@ -806,10 +829,9 @@ impl LeafSprout {
                     // material, not the instructions: closed by default so the
                     // five plain steps stay short.
                     egui::CollapsingHeader::new(
-                        RichText::new("Part codes for the kit's parts sheet")
-                            .small()
-                            .strong(),
+                        RichText::new("Part codes for the kit's parts sheet").strong(),
                     )
+                    .show_background(true)
                     .id_salt("assembly_part_codes")
                     .default_open(false)
                     .show(ui, |ui| {
@@ -841,6 +863,8 @@ impl LeafSprout {
                     if let Some(error) = self.checklist.error() {
                         ui.colored_label(ERROR, error);
                     }
+                    });
+                    });
                 });
         } else {
             self.model_preview(ui, self.view == KitView::BuildPlate, generation);
@@ -896,8 +920,10 @@ fn primary_button(label: &str) -> egui::Button<'_> {
 
 /// A control in the sidebar takes the column's width, so every button in a
 /// group shares one right edge and each is a full-height target.
+/// A full-width button with its label centred, so it reads as a button and not as
+/// a text field.
 fn wide<'a>(ui: &egui::Ui, button: egui::Button<'a>) -> egui::Button<'a> {
-    button.min_size(egui::vec2(ui.available_width(), 32.0))
+    button.left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 32.0))
 }
 
 /// One workspace task. Selected: accent tint, accent text and a bottom bar.
@@ -907,7 +933,7 @@ fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
-    let size = egui::vec2((galley.size().x + 44.0).max(112.0), 38.0);
+    let size = egui::vec2((galley.size().x + 28.0).max(84.0), 34.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
@@ -957,6 +983,33 @@ fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     response
 }
 
+/// A natural-width save button for one file of the kit; returns whether the pointer is on it.
+fn fit_test_button(
+    ui: &mut egui::Ui,
+    kit: &PrintKit,
+    status: &mut Option<Status>,
+    label: &str,
+    (entry, ext, filename): (&str, &str, &str),
+) -> bool {
+    let response = ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, 32.0)));
+    if response.clicked() {
+        match rfd::FileDialog::new()
+            .add_filter(ext, &[ext])
+            .set_file_name(format!("{filename}-{}pct.{ext}", kit.percent))
+            .save_file()
+        {
+            Some(destination) => {
+                *status = Some(match save_file(&kit.path(entry), &destination) {
+                    Ok(()) => Status::Saved(destination),
+                    Err(error) => Status::Error(format!("Could not save {ext}: {error:#}")),
+                });
+            }
+            None => *status = Some(Status::Info("No file was saved.".into())),
+        }
+    }
+    response.hovered()
+}
+
 fn export_button(
     ui: &mut egui::Ui,
     kit: &PrintKit,
@@ -991,7 +1044,17 @@ fn export_button(
 /// One interactive stage row: a square checkbox plus the stage's plain words.
 /// The whole row is one click target, so a stage is easy to tick, and the row
 /// reports itself to accessibility tools as a checkbox with its real state.
-fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &str) -> bool {
+fn checklist_step(
+    ui: &mut egui::Ui,
+    step: u8,
+    done: bool,
+    next: bool,
+    title: &str,
+    plain: &str,
+    mut extra: Option<&mut dyn FnMut(&mut egui::Ui) -> bool>,
+) -> bool {
+    // Pointer over a control inside the card (its own buttons): that click is theirs.
+    let mut extra_hovered = false;
     let mut badge: Option<egui::Rect> = None;
     // A card, not a bare line: the border and fill say the whole row is one
     // control, and the trailing word names the action.
@@ -1003,6 +1066,9 @@ fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &
         })
         .stroke(if done {
             egui::Stroke::new(1.0, OK.gamma_multiply(0.30))
+        } else if next {
+            // The stage to do now: a brighter, thicker edge and a "Next" tag.
+            egui::Stroke::new(2.0, egui::Color32::from_gray(190))
         } else {
             egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
         })
@@ -1018,11 +1084,20 @@ fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &
                 ui.vertical(|ui| {
                     // Not selectable: the row is the control, so a click on the
                     // words must tick the stage instead of starting a text selection.
-                    ui.add(
-                        egui::Label::new(RichText::new(format!("{step}. {title}")).strong())
-                            .selectable(false),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(format!("{step}. {title}")).strong())
+                                .selectable(false),
+                        );
+                        if next {
+                            ui.label(RichText::new("Next").small().strong().color(egui::Color32::from_gray(225)));
+                        }
+                    });
                     ui.add(egui::Label::new(plain).selectable(false));
+                    if let Some(extra) = extra.as_mut() {
+                        ui.add_space(4.0);
+                        extra_hovered = extra(ui);
+                    }
                 });
             });
         });
@@ -1030,7 +1105,7 @@ fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &
         .response
         .interact(egui::Sense::click())
         .on_hover_text(format!("Tick stage {step} when it is finished"));
-    let hovered = response.hovered();
+    let hovered = response.hovered() && !extra_hovered;
     if let Some(rect) = badge {
         paint_checkbox(ui, rect, done, hovered);
     }
@@ -1051,7 +1126,7 @@ fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &
             format!("{step}. {title}"),
         )
     });
-    response.clicked()
+    response.clicked() && !extra_hovered
 }
 
 /// A square checkbox, the control people already know from every checklist.

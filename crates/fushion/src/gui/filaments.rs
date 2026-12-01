@@ -102,12 +102,12 @@ fn match_row(ui: &mut egui::Ui, m: &Match, picked: bool) -> bool {
         ui.vertical(|ui| {
             ui.set_max_width(name_w);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(egui::Label::new(RichText::new(format!("{} {}", f.brand, f.name)).strong()).truncate())
+            ui.add(egui::Label::new(RichText::new(format!("{} {}", f.brand, f.name)).strong()).wrap())
                 .on_hover_text(format!("{} {}", f.brand, f.name));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} · dE {:.1} {}", f.material, m.delta_e, m.closeness())).small().weak());
                 if !f.url.is_empty() {
-                    ui.hyperlink_to(RichText::new("shop").small(), &f.url).on_hover_text(&f.url);
+                    ui.hyperlink_to(RichText::new("shop").small().underline(), &f.url).on_hover_text(&f.url);
                 }
             });
         });
@@ -153,7 +153,7 @@ impl App {
             if plan.spools.len() == 1 { "" } else { "s" },
             list.len()
         );
-        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("filaments").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(title).strong()).show_background(true).id_salt("filaments").default_open(true).show(ui, |ui| {
             let f = &self.filaments;
             ui.horizontal(|ui| {
                 let brands = if f.prefs.brands.is_empty() {
@@ -163,7 +163,7 @@ impl App {
                 };
                 ui.label(RichText::new(brands).weak()).on_hover_text("Brands the suggestions come from");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Brands…").clicked() {
+                    if ui.add(egui::Button::new("Brands…").min_size(egui::vec2(0.0, 32.0))).clicked() {
                         open_picker = true;
                     }
                 });
@@ -174,7 +174,7 @@ impl App {
                     None => format!("Auto ({})", plan.spools.len()),
                     Some(k) => format!("At most {k}"),
                 };
-                egui::ComboBox::from_id_salt("max-spools").selected_text(shown).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("max-spools").height(240.0).selected_text(shown).show_ui(ui, |ui| {
                     ui.selectable_value(&mut max_spools, None, "Auto: fewest that look right")
                         .on_hover_text("Similar shades share a spool; different colours keep their own");
                     for k in 1..=list.len() {
@@ -194,12 +194,12 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_max_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add(egui::Label::new(RichText::new(format!("{} {}", fl.brand, fl.name)).strong()).truncate())
+                        ui.add(egui::Label::new(RichText::new(format!("{} {}", fl.brand, fl.name)).strong()).wrap())
                             .on_hover_text(format!("{} {}", fl.brand, fl.name));
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&fl.material).small().weak());
                             if !fl.url.is_empty() {
-                                ui.hyperlink_to(RichText::new("shop").small(), &fl.url).on_hover_text(&fl.url);
+                                ui.hyperlink_to(RichText::new("shop").small().underline(), &fl.url).on_hover_text(&fl.url);
                             }
                         });
                     });
@@ -222,7 +222,7 @@ impl App {
                 );
             }
             ui.add_space(4.0);
-            egui::CollapsingHeader::new("Closest filaments for each colour").id_salt("filament-colours").default_open(false).show(ui, |ui| {
+            egui::CollapsingHeader::new("Closest filaments for each colour").show_background(true).id_salt("filament-colours").default_open(false).show(ui, |ui| {
                 for c in &list {
                     let sg = &c.suggestion;
                     ui.add_space(4.0);

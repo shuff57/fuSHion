@@ -14,7 +14,8 @@ pub(super) fn swatch(ui: &mut egui::Ui, rgb: [u8; 3], size: f32, selected: bool)
     } else if resp.hovered() {
         egui::Stroke::new(1.0, Color32::from_gray(200))
     } else {
-        egui::Stroke::new(1.0, Color32::from_gray(60))
+        // Light enough to outline a black swatch on the dark panel.
+        egui::Stroke::new(1.0, Color32::from_gray(120))
     };
     p.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Outside);
     resp
@@ -63,19 +64,59 @@ impl App {
         egui::Panel::bottom("report_export")
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 4 }))
             .show(ui, |ui| self.export_section(ui));
-        egui::ScrollArea::vertical()
+        // Where the report continues below its edge: a strip of its own above Export
+        // (never over a row), and the whole strip scrolls the report on.
+        if self.report_more {
+            egui::Panel::bottom("report_more")
+                .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 4, bottom: 0 }))
+                .show(ui, |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+                    let hovered = resp.hovered();
+                    let p = ui.painter();
+                    p.rect_filled(rect, 4.0, if hovered { ui.visuals().widgets.hovered.weak_bg_fill } else { ui.visuals().faint_bg_color });
+                    let ink = Color32::from_gray(if hovered { 235 } else { 200 });
+                    let font = egui::FontId::proportional(13.0);
+                    let label = p.layout_no_wrap("More below".to_owned(), font, ink);
+                    let w = label.size().x + 18.0;
+                    let x0 = rect.center().x - w / 2.0;
+                    p.galley(egui::pos2(x0, rect.center().y - label.size().y / 2.0), label, ink);
+                    // A drawn chevron: the UI font has no arrow glyph.
+                    let c = egui::pos2(x0 + w - 6.0, rect.center().y);
+                    p.line_segment([c + egui::vec2(-5.0, -2.5), c + egui::vec2(0.0, 2.5)], egui::Stroke::new(1.6, ink));
+                    p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(5.0, -2.5)], egui::Stroke::new(1.6, ink));
+                    if hovered {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        self.report_scroll_to = Some(f32::MAX);
+                    }
+                });
+        }
+        let mut area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                self.edit_section(ui);
-                self.report_section(ui);
-                self.filaments_section(ui);
-                self.printed_gallery(ui);
-            });
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+        if let Some(y) = self.report_scroll_to.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let out = area.show(ui, |ui| {
+            self.edit_section(ui);
+            self.report_section(ui);
+            self.filaments_section(ui);
+            self.printed_gallery(ui);
+        });
+        let more = out.state.clamped_offset().y + out.inner_rect.height() < out.content_size.y - 4.0;
+        if more != self.report_more {
+            self.report_more = more;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn edit_section(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.session else { return };
+        // Nothing to edit before a build: the section appears with the model.
+        if s.model.is_none() {
+            return;
+        }
         let palette = s.palette.clone();
         let busy = self.busy.is_some();
         ui.label(RichText::new("Edit").size(16.0).strong());
@@ -239,7 +280,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         let palette = &s.palette;
-        egui::CollapsingHeader::new(RichText::new(format!("Printed parts ({} different)", kinds.len())).strong())
+        egui::CollapsingHeader::new(RichText::new(format!("Printed parts ({} different)", kinds.len())).strong()).show_background(true)
             .default_open(true)
             .show(ui, |ui| {
                 let w = 112.0;
@@ -276,9 +317,11 @@ impl App {
         let Some(s) = &self.session else { return };
         ui.label(RichText::new("Report").size(16.0).strong());
         let Some(r) = &s.report else {
-            ui.label(RichText::new("Nothing built yet. Open a picture and press Design.").weak());
+            ui.label(RichText::new("Nothing built yet. Open a picture and build it.").weak());
             return;
         };
+        // Report rows are read, not clicked: keep them compact.
+        ui.spacing_mut().interact_size.y = 20.0;
         let palette = &s.palette;
         ui.add_space(4.0);
         if let Some(m) = &s.model {
@@ -312,7 +355,8 @@ impl App {
             ui.label(RichText::new(format!("{}", r.parts)).size(22.0).strong());
             ui.label(RichText::new(format!("parts of {budget}")).weak());
         });
-        let bar_col = if frac > 1.0 { ERROR } else { ACCENT };
+        // Neutral unless over budget: amber is only the main button.
+        let bar_col = if frac > 1.0 { ERROR } else { Color32::from_gray(150) };
         ui.add(
             egui::ProgressBar::new(frac.min(1.0))
                 .desired_height(6.0)
@@ -346,9 +390,7 @@ impl App {
             ui.horizontal(|ui| {
                 swatch(ui, palette.rgb(c.code), 14.0, false);
                 ui.label(&c.color);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{}", c.parts)).weak());
-                });
+                ui.label(RichText::new(format!("× {}", c.parts)).weak());
             });
         }
 
@@ -429,7 +471,7 @@ impl App {
             egui::Button::new(label)
         };
         let pressed = ui
-            .add_enabled(can_export, button.min_size(egui::vec2(ui.available_width(), 34.0)))
+            .add_enabled(can_export, button.left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)))
             .on_hover_text(if self.source_tex.is_some() {
                 "Shows the build beside your picture first, then saves the files."
             } else {
@@ -454,28 +496,57 @@ impl App {
         }
         let mut confirmed = pressed && self.source_tex.is_none();
         if let (Some(source), Some(build)) = (&self.source_tex, &self.export_review) {
+            // A centred dialog over a dimmed window: check the build against the
+            // picture, then export (the one amber button) or go back.
             let mut open = true;
-            egui::Window::new("Compare before export")
-                .open(&mut open)
-                .default_width(615.0)
+            let modal = egui::Modal::new(egui::Id::unique("compare-before-export"))
+                .backdrop_color(Color32::from_black_alpha(200))
                 .show(ui.ctx(), |ui| {
-                    let side = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(1.0);
-                    ui.horizontal_top(|ui| {
-                        for (label, texture) in [("Source image", source), ("Packed assembly", build)] {
-                            ui.vertical(|ui| {
-                                ui.label(label);
-                                let size = texture.size_vec2();
-                                ui.image((texture.id(), size * (side / size.x.max(size.y))));
-                            });
-                        }
-                    });
-                    if let Some(report) = &s.report {
-                        for warning in report.warnings.iter().filter(|w| w.starts_with("Misplaced detail")) {
-                            ui.label(RichText::new(warning).color(ERROR));
-                        }
+                ui.set_width(640.0);
+                ui.label(RichText::new("Check before you export").size(16.0).strong());
+                ui.label(RichText::new("Your picture beside the packed build. Export saves the model, parts list and print files to a folder.").weak());
+                ui.add_space(6.0);
+                let side = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(1.0);
+                // Two equal frames, each image fitted and centred in its own.
+                ui.horizontal_top(|ui| {
+                    for (label, texture) in [("Your picture", source), ("Packed build", build)] {
+                        ui.vertical(|ui| {
+                            ui.set_width(side);
+                            ui.label(RichText::new(label).strong());
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(238));
+                            let size = texture.size_vec2();
+                            let f = (side / size.x).min(side / size.y);
+                            let r = egui::Rect::from_center_size(rect.center(), size * f);
+                            ui.painter().image(texture.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        });
                     }
-                    confirmed = ui.add_enabled(can_export, egui::Button::new("Export to folder…")).clicked();
                 });
+                if let Some(report) = &s.report {
+                    for warning in report.warnings.iter().filter(|w| w.starts_with("Misplaced detail")) {
+                        ui.label(RichText::new(warning).color(ERROR));
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("Back").min_size(egui::vec2(96.0, 34.0))).clicked() {
+                        open = false;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        confirmed = ui
+                            .add_enabled(
+                                can_export,
+                                egui::Button::new(RichText::new("Export to folder…").strong().color(Color32::from_rgb(25, 20, 12)))
+                                    .fill(ACCENT)
+                                    .min_size(egui::vec2(180.0, 34.0)),
+                            )
+                            .clicked();
+                    });
+                });
+            });
+            if modal.should_close() {
+                open = false;
+            }
             if !open || confirmed {
                 self.export_review = None;
             }

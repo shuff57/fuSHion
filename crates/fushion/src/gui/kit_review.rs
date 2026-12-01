@@ -291,6 +291,7 @@ impl ModelReview {
                     for view in [
                         viewer::Preset::Iso,
                         viewer::Preset::Front,
+                        viewer::Preset::Right,
                         viewer::Preset::Top,
                     ] {
                         if ui

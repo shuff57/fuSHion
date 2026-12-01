@@ -161,7 +161,7 @@ impl App {
                         .color(Color32::from_rgb(25, 20, 12)),
                 )
                 .fill(ACCENT)
-                .min_size(egui::vec2(ui.available_width(), 34.0)),
+                .left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)),
             );
             if review.clicked() {
                 self.leaf_sprout.open_reference(&ctx, &self.worker);
@@ -182,6 +182,28 @@ impl App {
             } else {
                 "Build with catalog bricks"
             };
+            // What the build will use, right above the button that uses it.
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} parts · {} mm tall · {}",
+                        self.budget,
+                        self.height_mm,
+                        if self.print_mode { "printed bricks" } else { "LEGO parts" }
+                    ))
+                    .small()
+                    .weak(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new("Change…").min_size(egui::vec2(0.0, 32.0)))
+                        .on_hover_text("Part budget, height, printing and the designer")
+                        .clicked()
+                    {
+                        self.settings_open = true;
+                    }
+                });
+            });
             let ready = !busy && backend_ok && has_image;
             if has_image && !backend_ok && !busy {
                 // The picture is in, but nothing can design it yet: setting up a
@@ -193,7 +215,7 @@ impl App {
                             .color(Color32::from_rgb(25, 20, 12)),
                     )
                     .fill(ACCENT)
-                    .min_size(egui::vec2(ui.available_width(), 34.0)),
+                    .left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)),
                 );
                 if setup.clicked() {
                     self.settings_open = true;
@@ -216,7 +238,7 @@ impl App {
             };
             // Without a picture there is nothing to build: no dead button, just the next step.
             let design = if has_image {
-                ui.add_enabled(ready, button.min_size(egui::vec2(ui.available_width(), 34.0)))
+                ui.add_enabled(ready, button.left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)))
             } else {
                 ui.label(RichText::new("Open a picture, then build it into printable bricks.").small().weak())
             };
@@ -232,13 +254,6 @@ impl App {
             if design.clicked() {
                 self.start_turn(&ctx, String::new(), true, now);
             }
-            ui.label(
-                RichText::new(
-                    "Part budget, height and printing options are in Settings.",
-                )
-                .small()
-                .weak(),
-            );
         }
 
         // Progress.
@@ -368,7 +383,7 @@ impl App {
             rect,
             4.0,
             fill,
-            egui::Stroke::new(1.0, Color32::from_rgb(52, 56, 63)),
+            ui.visuals().widgets.inactive.bg_stroke,
             egui::StrokeKind::Inside,
         );
         let center = egui::pos2(rect.left() + 13.0, rect.center().y);
@@ -398,10 +413,20 @@ impl App {
         // A modal: the window behind is dimmed and the dialog is centred, so it
         // never sits half over the rail it was opened from.
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.horizontal(|ui| {
+        let room = (ctx.content_rect().height() - 64.0).max(320.0);
+        let modal = egui::Modal::new(egui::Id::unique("settings"))
+            .backdrop_color(Color32::from_black_alpha(200))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
                 ui.label(RichText::new("Settings").size(16.0).strong());
+                ui.separator();
+                // The options scroll; Done stays in a footer under them, so it is
+                // where the pointer ends up and always on screen.
+                egui::ScrollArea::vertical()
+                    .max_height(room - 110.0)
+                    .min_scrolled_height((room - 110.0).min(640.0))
+                    .show(ui, |ui| self.settings_body(ui));
+                ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
@@ -409,7 +434,7 @@ impl App {
                                 RichText::new("Done").strong().color(Color32::from_rgb(25, 20, 12)),
                             )
                             .fill(ACCENT)
-                            .min_size(egui::vec2(72.0, 32.0)),
+                            .min_size(egui::vec2(96.0, 34.0)),
                         )
                         .clicked()
                     {
@@ -417,13 +442,6 @@ impl App {
                     }
                 });
             });
-            ui.separator();
-            let room = (ctx.content_rect().height() - 160.0).max(240.0);
-            egui::ScrollArea::vertical()
-                .max_height(room)
-                .min_scrolled_height(room.min(640.0))
-                .show(ui, |ui| self.settings_body(ui));
-        });
         if close || modal.should_close() {
             self.settings_open = false;
         }
@@ -489,7 +507,7 @@ impl App {
         ui.spacing_mut().interact_size.y = 32.0;
         ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_gray(78);
 
-        section(ui, "Model options");
+        section(ui, "Parts");
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(80.0);
             let r = ui.add_enabled(
@@ -573,12 +591,11 @@ impl App {
             .weak(),
         );
         let api_ok = self.api_status.is_ok();
-        let cc_ok = self.cc_status == Some(true);
-        let codex_ok = self.codex_status == Some(true);
+        let _cc_ok = self.cc_status == Some(true);
+        let _codex_ok = self.codex_status == Some(true);
         ui.add_enabled_ui(!busy, |ui| {
             if ui
-                .add_enabled(
-                    api_ok,
+                .add(
                     egui::RadioButton::new(
                         self.backend == Backend::Api,
                         "Best quality — Claude API (your key)",
@@ -589,16 +606,16 @@ impl App {
                 self.backend = Backend::Api;
             }
             if !api_ok {
-                ui.label(
-                    RichText::new("Not connected yet. Add your API key here, then choose it.")
-                        .small()
-                        .weak(),
-                );
+                help_line(ui, "Not connected yet. Choose it to add your API key.");
             }
-            self.api_options(ui);
+            // The API designer's key and effort show once it is the chosen one,
+            // so the three choices fit a laptop screen.
+            if self.backend == Backend::Api {
+                self.api_options(ui);
+            }
+            ui.add_space(10.0);
             if ui
-                .add_enabled(
-                    cc_ok,
+                .add(
                     egui::RadioButton::new(
                         self.backend == Backend::ClaudeCode,
                         "Included with your Claude subscription — Claude Code",
@@ -610,28 +627,17 @@ impl App {
             }
             match self.cc_status {
                 None => {
-                    ui.label(
-                        RichText::new("Checking whether Claude Code is installed…")
-                            .small()
-                            .weak(),
-                    );
+                    help_line(ui, "Checking whether Claude Code is installed…");
                 }
                 Some(false) => {
-                    ui.label(
-                        RichText::new(
-                            "Claude Code isn't set up on this computer yet. Install it, then \
-                             reopen fuSHion.",
-                        )
-                        .small()
-                        .weak(),
-                    )
-                    .on_hover_text("The `claude` command was not found.");
+                    help_line(ui, "Claude Code isn't set up on this computer yet. Install it, then reopen fuSHion.")
+                        .on_hover_text("The `claude` command was not found.");
                 }
                 Some(true) => {}
             }
+            ui.add_space(10.0);
             if ui
-                .add_enabled(
-                    codex_ok,
+                .add(
                     egui::RadioButton::new(
                         self.backend == Backend::Codex,
                         "Included with your ChatGPT subscription — Codex",
@@ -642,18 +648,23 @@ impl App {
                 self.backend = Backend::Codex;
             }
             if self.codex_status == Some(false) {
-                ui.label(
-                    RichText::new(
-                        "Codex isn't set up on this computer yet. Install it, then reopen fuSHion.",
-                    )
-                    .small()
-                    .weak(),
-                )
-                .on_hover_text("The `codex` command was not found.");
+                help_line(ui, "Codex isn't set up on this computer yet. Install it, then reopen fuSHion.")
+                    .on_hover_text("The `codex` command was not found.");
             }
         });
 
     }
+}
+
+/// A help line under a radio option, indented to line up with the option's label.
+fn help_line(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    // Pulled up against its option, so it reads as that option's note.
+    ui.add_space(-6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.add(egui::Label::new(RichText::new(text).small().weak()).wrap())
+    })
+    .inner
 }
 
 /// A small gear: a hub, eight teeth and a hole. Drawn because the bundled

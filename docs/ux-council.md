@@ -220,11 +220,14 @@ Native save and import into actual OrcaSlicer were exercised in a scratch profil
 
 A new panel and a new scene set: these scores do not compare with the DeepSeek rounds above. Target 8.0 per phase (or a plateau, or three fix rounds).
 
+- 2026-12-01, from Phase A round 6: GPT Sol hit its ChatGPT usage limit (resets 2026-12-05 10:09). Owner decision: two independent Opus delegates (`claude-opus-5-5 @high`) until it resets. Round 6 and later scores are from this panel and do not compare directly with rounds 0-5.
+
 ## Scorecard (this run)
 
 | Phase | Start | Opus | GPT Sol | Mean | Date | Commit |
 |---|---|---|---|---|---|---|
-| A, layout (rounds 0-2, plateau) | 4.95 | 5.6 | 6.4 | 6.0 | 2026-12-01 | see git log "UX council Phase A" |
+| A, layout (rounds 0-2, plateau) | 4.95 | 5.6 | 6.4 | 6.0 | 2026-12-01 | fd7691c |
+| A, extra rounds 3-6 (20 scenes, both sizes) | 6.0 | 7.3 (r6) | Opus #2 7.2 (r6) | 7.25 | 2026-12-01 | see git log "UX council Phase A, rounds 3-6" |
 
 ## Phase A: locked (owner approved 2026-12-01)
 
@@ -235,6 +238,29 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 5. Export pinned to the bottom of the report column (`report_panel`). [the next step stays visible after a build]
 6. Settings is a centred `egui::Modal` over a dimmed window with an amber Done; the API key and Effort sit under the Claude API option (`api_options`). [nothing hidden behind it; options next to what they change]
 7. Report rows put the value right after a fixed label column (`kv`); no dead Build/Export button when there is nothing to act on, a one-line next step instead. [less to decode]
+
+### Phase A rounds 3-6: scores
+
+| Round | Opus | Second member | Mean | Note |
+|---|---|---|---|---|
+| 3 | 6.5 | GPT Sol 8.1 | 7.3 | first attempt void (A18 click missed); regraded |
+| 4 | 7.0 | GPT Sol 8.0 | 7.5 | |
+| 5 | 7.0 | GPT Sol 6.8 | 6.9 | regressions introduced by this round |
+| 6 | 7.3 | Opus #2 7.2 | 7.25 | GPT Sol at its usage limit; owner chose two Opus; Opus alone: 7.0 → 7.3 |
+
+## Phase A: locked, rounds 3-6 (owner approved 2026-12-01: "lock the better of rounds 4 and 6")
+
+8. One top bar on every screen: a kit's title, its four tabs and its progress share the bar with Session and Saved models; no second header row (`top_bar`). [same frame everywhere]
+9. Readable text: Small 12 px, Body and Button 14 px, `weak_text_color` grey 156. [readable at a glance]
+10. Full-width buttons have centred labels (`left_text("").right_text("")`, `wide`). [buttons read as buttons]
+11. A build-settings row ("N parts · H mm tall · printed bricks" + Change…) sits directly above the build button. [settings next to the action they affect]
+12. The next checklist stage has a brighter outline and a "Next" tag; "0 of 5 done" sits beside its label; the checklist is a centred column. [you can see where you are]
+13. Export opens a centred "Check before you export" modal over a dimmed window: two equal frames, Back, amber Export to folder…. [the last step is clear]
+14. Each filament swatch sits in its dropdown's row; colour counts sit next to their names; Edit appears only with a model; swatches have a light outline. [labels next to values]
+15. Brands…, Spools and the scale stepper (− value +) are 32 px; links are neutral and underlined; the parts bar is grey. [amber only on the main button; desktop-size targets]
+16. Settings fits the window: a Parts label on the first slider, Done in an amber footer, every designer option selectable with its help line indented under it; the API key and Effort appear under Claude API once it is chosen (keeps lock 6). [Done where the pointer ends; options next to what they change]
+17. The fit-test save buttons live inside the step-1 card (only there; clicking them does not tick the step). [the files sit where the step needs them]
+18. Where the report continues, a 32 px "More below" strip of its own (drawn chevron) sits above the pinned Export and scrolls the report. [a cut list reads as more, not broken]
 
 ## Scenes
 
@@ -250,6 +276,8 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 | A08 | Kit, Instructions tab | click Instructions tab |
 | A09 | Narrow 1024 × 720, kit Build plate | seeded, 1024 × 720 screen |
 | A10 | Narrow 1024 × 720, first run | empty, 1024 × 720 screen |
+| A11 | Owl built, Export to folder… pressed (check-before-export dialog) | owl session, click Export |
+| A12-A20 | Laptop 1366 × 768 repeats of A01, A02, A03, A04, A05, A06, A07, A08, A11 | same states at 1366 × 768 |
 
 ## Choices already decided (don't reopen as new findings)
 
@@ -259,7 +287,15 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 
 ## Still open
 
-- (L) **Owner asked 2026-12-01: unify the frame.** The kit workspace has a second header row of tabs, a different rail-title position, no right column and a shorter viewer toolbar. Move the four kit tabs into the top bar; same rail title and toolbar on every screen; all four tabs stay.
+- (M) Kit and free-design viewers are still framed differently (inset panel + hint vs full-bleed pill; kit lacks Edges). Both Opus graders, round 6.
+- (S) Status bar missing on the kit's Assembly, Build plate and Instructions tabs.
+- (M) Edit tools (Select/Add part/Undo) sit in the report column, far from the viewer.
+- (S) Assembly progress chip is 20 px in the far corner; make it 32 px next to the Instructions tab.
+- (S) Dialog inner padding about 7 px; rails use 12.
+- (S) Rail group gaps barely bigger than in-group gaps; rail header height and right edge vary by tab.
+- (S) Save print kit is far from step 2 ("Print the plate"); Part codes row clipped at laptop height.
+
+- (done, lock 8) **Owner asked 2026-12-01: unify the frame.** The kit workspace has a second header row of tabs, a different rail-title position, no right column and a shorter viewer toolbar. Move the four kit tabs into the top bar; same rail title and toolbar on every screen; all four tabs stay.
 - (S) Help and status text is 8-9 px low-contrast grey; set a 12 px minimum at 4.5:1.
 - (M) Secondary full-width buttons have left-aligned labels and read as text inputs; the 100% scale field reads as a button.
 - (S) Disclosure rows (Part codes, Individual fit-test files, Filter filaments, Brands…) are 12-16 px targets.

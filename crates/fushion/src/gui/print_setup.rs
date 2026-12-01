@@ -181,7 +181,7 @@ impl PrintSetup {
                         },
                         brand_summary
                     );
-                    egui::CollapsingHeader::new(RichText::new(summary).small().strong())
+                    egui::CollapsingHeader::new(RichText::new(summary).strong()).show_background(true)
                         .id_salt("r05-filament-filter")
                         .default_open(false)
                         .show(ui, |ui| {
@@ -291,18 +291,15 @@ impl PrintSetup {
                     ui.vertical(|ui| {
                             for (&code, (name, rgb)) in colors {
                                 let picked = self.spool(code);
+                                // One row per colour: its swatch, then its dropdown, which
+                                // names the colour, so label and field cannot drift apart.
                                 ui.horizontal(|ui| {
                                     super::report::swatch(
                                         ui,
                                         picked.map_or(*rgb, |f| f.rgb),
-                                        16.0,
+                                        18.0,
                                         false,
                                     );
-                                    ui.label(RichText::new(name).small().strong());
-                                });
-                                // The resting value names this row's own color,
-                                // so three rows never read as one grey "no
-                                // spool" placeholder.
                                 egui::ComboBox::from_id_salt(("r05-spool", code))
                                     .width(ui.available_width())
                                     .selected_text(picked.map_or_else(
@@ -339,6 +336,7 @@ impl PrintSetup {
                                             }
                                         }
                                     });
+                                });
                                 ui.add_space(6.0);
                             }
                         });

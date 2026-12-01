@@ -89,7 +89,8 @@ fn apply_theme(ctx: &egui::Context) {
     // amber stays the mark of the one main button.
     v.selection.bg_fill = Color32::from_rgb(64, 69, 80);
     v.selection.stroke.color = ACCENT;
-    v.hyperlink_color = ACCENT;
+    // Links in a plain link blue: amber is only the main button.
+    v.hyperlink_color = Color32::from_gray(205);
     v.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(44, 47, 53);
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 45, 51);
     v.widgets.inactive.bg_fill = Color32::from_rgb(42, 45, 51);
@@ -99,6 +100,8 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 58, 66);
     v.widgets.active.weak_bg_fill = Color32::from_rgb(62, 66, 75);
     v.slider_trailing_fill = true;
+    // Secondary text at 5:1 or better on the panels.
+    v.weak_text_color = Some(Color32::from_gray(156));
     ctx.set_visuals_of(egui::Theme::Dark, v);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -107,6 +110,11 @@ fn apply_theme(ctx: &egui::Context) {
         s.spacing.interact_size.y = 32.0;
         // Scrollbars always drawn where a list scrolls, so a cut-off list reads as scrollable.
         s.spacing.scroll = egui::style::ScrollStyle::solid();
+        // Readable text: help lines at least 12 px, body and buttons 14 px.
+        use egui::{FontFamily, FontId, TextStyle};
+        s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
+        s.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+        s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
     });
 }
 
@@ -210,6 +218,9 @@ pub struct App {
 
     exported: Vec<PathBuf>,
     export_review: Option<egui::TextureHandle>,
+    /// The report column scrolls past its bottom edge (last frame), and a requested scroll.
+    report_more: bool,
+    report_scroll_to: Option<f32>,
     /// A running export (custom parts make it take a few seconds).
     export_task: Option<ExportSlot>,
     shot: Option<Shot>,
@@ -358,6 +369,8 @@ impl App {
             last_poll: 0.0,
             exported: Vec::new(),
             export_review: None,
+            report_more: false,
+            report_scroll_to: None,
             export_task: None,
             debug_click: None,
             settings_open: false,
@@ -946,36 +959,26 @@ impl App {
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        // The workspace bar carries the kit's title while it is open.
+                        let _ = name;
                         if !self.leaf_sprout.open {
                             let title = s.model.as_ref().map(|m| m.title.as_str())
                                 .filter(|title| !title.is_empty()).unwrap_or("Untitled");
-                            ui.label(RichText::new(title).strong());
+                            ui.separator();
+                            ui.label(RichText::new(title).strong().size(15.0));
                         }
-                        let _ = name;
                     }
-                });
-            });
-    }
-
-    fn workspace_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("workspace")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(24, 26, 30))
-                    .inner_margin(egui::Margin::symmetric(12, 7)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Leaf Sprout R05").strong().size(14.0));
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    self.leaf_sprout.tabs(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.leaf_sprout.task_chip(ui);
-                        self.leaf_sprout.progress_chip(ui);
-                    });
+                    // A kit's title, tabs and progress share this one bar, so every
+                    // screen has the same frame.
+                    if self.leaf_sprout.open {
+                        ui.separator();
+                        ui.label(RichText::new("Leaf Sprout R05").strong().size(15.0));
+                        ui.add_space(4.0);
+                        self.leaf_sprout.tabs(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.leaf_sprout.task_chip(ui);
+                            self.leaf_sprout.progress_chip(ui);
+                        });
+                    }
                 });
             });
     }
@@ -1058,7 +1061,6 @@ impl eframe::App for App {
             if let Some(session) = &self.session {
                 self.leaf_sprout.set_color_session(&session.dir);
             }
-            self.workspace_bar(ui);
         }
         if self.leaf_sprout.open && !self.leaf_sprout.design_selected() {
             if ui.available_width() >= 580.0 {
