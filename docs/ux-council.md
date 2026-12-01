@@ -229,6 +229,7 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 | A, layout (rounds 0-2, plateau) | 4.95 | 5.6 | 6.4 | 6.0 | 2026-12-01 | fd7691c |
 | A, extra rounds 3-6 (20 scenes, both sizes) | 6.0 | 7.3 (r6) | Opus #2 7.2 (r6) | 7.25 | 2026-12-01 | see git log "UX council Phase A, rounds 3-6" |
 | B, decisions and memory (rounds 0-2, plateau; two Opus) | 5.85 | 6.6 | Opus #2 6.6 | 6.6 | 2026-12-01 | see git log "UX council Phase B" |
+| C, familiar patterns and forgiving input (rounds 0-2, plateau; two Opus) | 2.7 | 8.1 | Opus #2 7.6 | 7.85 | 2026-12-01 | see git log "UX council Phase C" |
 
 ## Phase A: locked (owner approved 2026-12-01)
 
@@ -275,6 +276,20 @@ B5. The report comes first, then Edit; "N parts (up to M)"; size in mm (studs on
 B6. Build plate: Save comes first with "Print the two fit tests first: Instructions, step 1."; the slicer is a small line after it (`plate_actions`). [main action first]
 B7. Instructions step 3 holds "Show part codes" in its own card (`codes_open`). [shown where needed]
 
+## Phase C: locked (owner approved 2026-12-01: "Approve, lock and commit")
+
+Rounds: 2.7 → 7.6 → 7.85 (two Opus graders; plateau). Scenes C01-C13 with A01, A02, A04, A07, A08, B01, B02, B05 for context. Captures: `c2/` (`shots/f846a43f`).
+
+Real defects found on the way: eframe was built without `clipboard` and `links` (pasting into any text box and every hyperlink did nothing); egui turns Ctrl+V into a paste event, so the app's own Ctrl+V picture paste never fired; the editor's Esc handler swallowed Esc before Settings could see it.
+
+C1. Paste works everywhere: Ctrl+V outside a text box pastes a picture (image data, or a copied file path); text boxes take pasted text (eframe `clipboard`, `links`). [Jakob: paste works as in other apps]
+C2. Pasted text is read as meant (`gui/intake.rs` `read_pasted_text`): a quoted, `file://` or `~/` path opens; a link straight to a picture is downloaded (Download / Open the link offered when that fails); words offer "Use as a note to the designer"; each case has its own message under the drop area. [Postel: each wrong kind of input gets its own way forward]
+C3. Files open by content (`load_picture`): misnamed pictures, GIF/BMP/TIFF, SVG (resvg), PDF page 1 (`pdftoppm`), HEIC when a converter exists; anything else gets a message naming the type and its fix, under the drop area, file name only (`unreadable_file_message`). [Postel]
+C4. API key (`clean_key`, `check_key`): label, quotes, spaces and line breaks are dropped on paste; a wrong-shaped key stays in the field, masked with Show, with the service it belongs to and a "Get an Anthropic key" link; Enter saves. [Postel: a rejected key is never lost]
+C5. Standard keys: Esc or × closes a dialog; Ctrl+N starts a new session (the old one is kept and named); Ctrl+O opens a picture; Ctrl+, opens Settings; Enter or Ctrl+Enter sends; editor keys never act behind a dialog; the Session menu shows the shortcuts. [Jakob: standard keys work]
+C6. Drop cue: a full-window "Drop to open this picture" with the file types, and the drop area's border lit in neutral. [Jakob: you can see where files go]
+C7. Session and Saved models carry a drawn down chevron. [Jakob: menus look like menus]
+
 ## Scenes
 
 | ID | Screen and state | How it is reached |
@@ -299,6 +314,13 @@ B7. Instructions step 3 holds "Show part codes" in its own card (`codes_open`). 
 | B06 | Kit Build plate, filament filter open | seeded, Build plate, click the filter |
 | B07 | Owl built, spool list open | owl, More below, click Spools |
 | B08 | Owl built, Brands picker open | owl, More below, click Brands… |
+| C01-C04 | First run, a file dropped: owl.png, IMG_4127.HEIC (header-only fake), owl-sketch.pdf, owl-logo.svg | `FUSHION_SHOT_DROP=<file>` (the same code path as a real drop) |
+| C05 | First run, a file dragged over the window | `FUSHION_SHOT_HOVER=1` |
+| C06 | First run, Ctrl+V with image data on the clipboard | `xclip -t image/png`, then Ctrl+V |
+| C07-C09 | First run, Paste picture with a web link, a quoted file path, plain words | `xclip` text, click Paste picture |
+| C10-C11 | Settings › Claude API: an OpenAI key; an Anthropic-shaped key with label, quotes and a line break; pasted, Save key | fake keys, Ctrl+V into the field |
+| C12 | Settings open, then Esc | |
+| C13 | Owl built, then Ctrl+N | |
 
 ## Choices already decided (don't reopen as new findings)
 
@@ -308,6 +330,14 @@ B7. Instructions step 3 holds "Show part codes" in its own card (`codes_open`). 
 
 ## Still open
 
+- (C, S) HEIC message is five lines with shell commands; one line plus a "Copy install command" button (C02).
+- (C, S) A failed link isn't shown for editing; "Download the picture" reads as the action that just failed; status bar blank (C07).
+- (C, S) The title stays "Untitled" after a picture opens; take the file name (C01).
+- (C, S) Settings reorders (designer moves below Parts) the moment a key is saved (C11).
+- (C, S) The wrong-key message runs five lines (C10); the status bar can contradict the rail's error (C09).
+- (C, M) Filament dropdowns can't be typed into to search (B05).
+- (C, S) The free-design viewer lacks the kit's "Drag to rotate · Scroll to zoom" hint (A04).
+- (C, owner) Rename "Session" to "File": both graders asked; owner reviewing both versions.
 - (B, M) Build plate filament tiles are labelled with part codes; 57 tiles ungrouped in the Brands picker (B07, B08).
 - (B, S) The owl's Colours list doubles up with the product line under each colour (A04).
 - (B, S) "Listed under Colours above" points away from where the user is (B08).
@@ -333,4 +363,5 @@ B7. Instructions step 3 holds "Show part codes" in its own card (`codes_open`). 
 ## Builder notes
 
 - Captures: `ux-captures/council-2026-12-01/` (`app.sh` helpers, `round.sh <out>` captures every scene). Xvfb at a fixed size, scratch HOME/XDG dirs, `PATH=/usr/local/bin:/usr/bin:/bin`, one app at a time.
+- Keyboard under Xvfb: `start` gives the window X focus once (`xdotool windowfocus`) after it loads; keys then reach winit. `FUSHION_DEBUG_INPUT=1` logs egui input events to stderr. The capture unsets `DBUS_SESSION_BUS_ADDRESS` so no file chooser can open on the real desktop.
 - Panel prompts are made with `fill_critic.py --reply` for both members; replies are written into `panel/<member>-<phase>-r<N>.jsonl` by the builder.

@@ -18,6 +18,21 @@ pub(super) fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// A dialog's title row with a standard × in the corner (Esc closes it too).
+/// Returns true when the × was pressed.
+fn dialog_title(ui: &mut egui::Ui, title: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(16.0).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Button::new(RichText::new("×").size(18.0)).frame(false).min_size(egui::vec2(32.0, 32.0)))
+                .on_hover_text("Close (Esc)")
+                .clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
 /// Save the API key with mode 600. Never logs the key.
 fn save_api_key(key: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -62,9 +77,10 @@ impl App {
         let resp = resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(
-                "Click to choose a picture, or drop one anywhere in this window. \
-                 PNG, JPEG and WebP files work.",
+                "Click to choose a picture (Ctrl+O), paste one (Ctrl+V), or drop one \
+                 anywhere in this window. PNG, JPEG, WebP, GIF, BMP and TIFF work.",
             );
+        let dragging = self.drop_hover(&ctx);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
         match &self.source_tex {
@@ -83,7 +99,7 @@ impl App {
                 painter.text(
                     rect.center() - egui::vec2(0.0, 9.0),
                     egui::Align2::CENTER_CENTER,
-                    "Drop or paste a picture here",
+                    if dragging { "Drop to open this picture" } else { "Drop or paste a picture here" },
                     egui::FontId::proportional(14.0),
                     Color32::from_gray(150),
                 );
@@ -96,12 +112,14 @@ impl App {
                 );
             }
         }
-        let border = if resp.hovered() {
-            ACCENT.gamma_multiply(0.7)
+        let border = if dragging {
+            egui::Stroke::new(2.0, Color32::from_gray(225))
+        } else if resp.hovered() {
+            egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.7))
         } else {
-            Color32::from_gray(62)
+            egui::Stroke::new(1.0, Color32::from_gray(62))
         };
-        dashed_rect(&painter, rect, egui::Stroke::new(1.0, border));
+        dashed_rect(&painter, rect, border);
         if self.source_tex.is_some() {
             ui.label(
                 RichText::new("Drop or paste a picture to replace it.")
@@ -128,7 +146,7 @@ impl App {
                 let o = ui.add(open.min_size(egui::vec2(0.0, 32.0))).clicked();
                 let p = ui
                     .add(egui::Button::new("Paste picture").min_size(egui::vec2(0.0, 32.0)))
-                    .on_hover_text("Use the image on the clipboard (Ctrl+V)")
+                    .on_hover_text("Use the picture on the clipboard (Ctrl+V)")
                     .clicked();
                 (o, p)
             })
@@ -136,12 +154,40 @@ impl App {
         if paste_btn {
             self.paste_image(&ctx);
         }
-        if (open_clicked || open_btn)
-            && let Some(p) = rfd::FileDialog::new()
-                .add_filter("Images (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
-                .pick_file()
-        {
-            self.set_image(&ctx, &p);
+        if open_clicked || open_btn {
+            self.choose_picture(&ctx);
+        }
+        // Why the last dropped or pasted thing was not a picture, and what to do.
+        if let Some(msg) = self.picture_error.clone() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(msg).color(ERROR));
+            if let Some(url) = self.picture_link.clone() {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.download.is_none(),
+                            egui::Button::new("Download the picture").min_size(egui::vec2(0.0, 32.0)),
+                        )
+                        .on_hover_text(&url)
+                        .clicked()
+                    {
+                        self.download_picture(&ctx, url.clone());
+                    }
+                    if ui.add(egui::Button::new("Open the link").min_size(egui::vec2(0.0, 32.0))).clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                    }
+                });
+            }
+            if let Some(words) = self.picture_words.clone()
+                && ui
+                    .add(egui::Button::new("Use as a note to the designer").min_size(egui::vec2(0.0, 32.0)))
+                    .on_hover_text("Puts the words in the Ask for a change box below")
+                    .clicked()
+            {
+                self.input = words;
+                self.picture_error = None;
+                self.picture_words = None;
+            }
         }
 
         // One primary action: review the matched kit, or build from the picture.
@@ -326,16 +372,19 @@ impl App {
         let can_send = self.busy.is_none() && !self.brickifying && self.backend_ready();
         ui.horizontal(|ui| {
             let te = egui::TextEdit::multiline(&mut self.input)
-                .hint_text("Ask for a change, e.g. “make the ears bigger”")
+                .hint_text("Ask for a change, e.g. “make the ears bigger”. Enter sends.")
                 .desired_rows(2)
                 .desired_width(ui.available_width() - 60.0);
             let r = ui.add_enabled(can_send, te);
+            // Enter or Ctrl+Enter sends; Shift+Enter starts a new line.
             let enter = r.has_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-            let send = ui.add_enabled(
-                can_send && !self.input.trim().is_empty(),
-                egui::Button::new("Send").min_size(egui::vec2(52.0, 44.0)),
-            );
+            let send = ui
+                .add_enabled(
+                    can_send && !self.input.trim().is_empty(),
+                    egui::Button::new("Send").min_size(egui::vec2(52.0, 44.0)),
+                )
+                .on_hover_text("Enter or Ctrl+Enter sends · Shift+Enter starts a new line");
             if (send.clicked() || enter) && !self.input.trim().is_empty() && can_send {
                 let text = self.input.trim().to_string();
                 self.input.clear();
@@ -440,7 +489,9 @@ impl App {
             .backdrop_color(Color32::from_black_alpha(200))
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Settings").size(16.0).strong());
+                if dialog_title(ui, "Settings") {
+                    close = true;
+                }
                 ui.separator();
                 // The options scroll; Done stays in a footer under them, so it is
                 // where the pointer ends up and always on screen.
@@ -479,33 +530,68 @@ impl App {
                 .small()
                 .weak(),
         );
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.key_input)
-                    .password(true)
-                    .hint_text("sk-ant-…")
-                    .desired_width(210.0),
-            );
-            if ui
-                .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save key"))
-                .clicked()
-            {
-                match save_api_key(&self.key_input) {
+        let save = ui
+            .horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.key_input)
+                        .password(!self.key_show)
+                        .hint_text("sk-ant-…")
+                        .desired_width(170.0),
+                );
+                // A pasted key loses its label, quotes, spaces and line breaks at once.
+                if r.changed() {
+                    let clean = super::intake::clean_key(&self.key_input);
+                    if !clean.is_empty() && clean != self.key_input {
+                        self.key_input = clean;
+                    }
+                    self.key_error = None;
+                    self.key_saved = false;
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .add(egui::Button::selectable(self.key_show, if self.key_show { "Hide" } else { "Show" }).frame_when_inactive(true))
+                    .clicked()
+                {
+                    self.key_show = !self.key_show;
+                }
+                let click = ui
+                    .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save key"))
+                    .clicked();
+                (click || enter) && !self.key_input.trim().is_empty()
+            })
+            .inner;
+        if save {
+            let key = super::intake::clean_key(&self.key_input);
+            match super::intake::check_key(&key) {
+                // A key of the wrong shape stays in the field (masked) to fix or replace.
+                Err(why) => {
+                    self.key_input = key;
+                    self.key_error = Some(why);
+                }
+                Ok(()) => match save_api_key(&key) {
                     Ok(()) => {
                         self.key_saved = true;
+                        self.key_error = None;
+                        self.key_show = false;
                         self.refresh_api_status();
                         if self.api_status.is_ok() && self.busy.is_none() {
                             self.backend = Backend::Api;
                         }
+                        // Never keep the key in memory longer than needed.
+                        self.key_input.clear();
                     }
-                    Err(e) => self.set_status(format!("Could not save the key: {e}"), true),
-                }
-                // Never keep the key in memory longer than needed.
-                self.key_input.clear();
+                    Err(e) => self.key_error = Some(format!("Could not save the key: {e}")),
+                },
             }
-        });
-        if self.key_saved {
-            ui.label(RichText::new("Saved").small().color(OK));
+        }
+        if let Some(why) = &self.key_error {
+            ui.label(RichText::new(why).color(ERROR));
+            ui.hyperlink_to(
+                RichText::new("Get an Anthropic key").underline(),
+                "https://console.anthropic.com/settings/keys",
+            );
+        } else if self.key_saved {
+            ui.label(RichText::new("Key saved. The Claude API is ready to design.").color(OK));
         }
 
         // How hard it thinks, in plain words, once there is a key to use it with.
@@ -560,7 +646,14 @@ impl App {
                 self.backend_chosen = true;
             }
             if !api_ok {
-                help_line(ui, "Not connected yet. Choose it to add your API key.");
+                help_line(
+                    ui,
+                    if shown == Some(Backend::Api) {
+                        "Paste your Anthropic API key below (Ctrl+V), then Save key or press Enter."
+                    } else {
+                        "Not connected yet. Choose it to add your API key."
+                    },
+                );
             }
             // The API designer's key and effort show once it is the chosen one,
             // so the three choices fit a laptop screen.
@@ -647,7 +740,9 @@ impl App {
             .backdrop_color(Color32::from_black_alpha(200))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(RichText::new("Set up a designer").size(16.0).strong());
+                if dialog_title(ui, "Set up a designer") {
+                    close = true;
+                }
                 ui.label(RichText::new("Pick who turns your picture into a model. Building starts once one is ready.").small().weak());
                 ui.separator();
                 ui.spacing_mut().interact_size.y = 32.0;

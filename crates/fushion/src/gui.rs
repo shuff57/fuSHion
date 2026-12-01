@@ -10,6 +10,7 @@ mod clip;
 mod design;
 mod edit;
 mod filaments;
+mod intake;
 mod gpu;
 mod kit_review;
 mod leaf_sprout;
@@ -205,6 +206,16 @@ pub struct App {
     busy: Option<(Backend, f64)>,
     key_input: String,
     key_saved: bool,
+    /// Why the pasted key was not saved (it stays in the field, masked).
+    key_error: Option<String>,
+    key_show: bool,
+    /// Why the last dropped or pasted picture could not be used, shown under the
+    /// drop area; `picture_link` offers to open a pasted web link.
+    picture_error: Option<String>,
+    picture_link: Option<String>,
+    picture_words: Option<String>,
+    /// A picture being downloaded from a pasted link.
+    download: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
 
     /// Pictures of the model's printed parts, by (part id, colour), for the report panel.
     thumbs: std::collections::HashMap<(String, sf_core::ColorId), egui::TextureHandle>,
@@ -229,6 +240,9 @@ pub struct App {
     shot: Option<Shot>,
     /// Screenshot mode: simulate a click at this point (logical px).
     debug_click: Option<egui::Pos2>,
+    /// Capture hooks: a file to treat as dropped on the first frame, and the drop cue.
+    debug_drop: Option<PathBuf>,
+    debug_hover: bool,
     /// Screenshot mode: open the settings window.
     settings_open: bool,
     /// "Set up a designer…": the focused designer dialog.
@@ -278,6 +292,14 @@ fn recent_sessions() -> Vec<(PathBuf, SystemTime)> {
         .collect();
     v.sort_by_key(|a| std::cmp::Reverse(a.1));
     v
+}
+
+/// A small down chevron at the right of a menu button: it opens a list.
+fn menu_chevron(ui: &egui::Ui, rect: egui::Rect) {
+    let c = egui::pos2(rect.right() - 14.0, rect.center().y + 1.0);
+    let s = egui::Stroke::new(1.5, Color32::from_gray(190));
+    ui.painter().line_segment([c + egui::vec2(-4.0, -2.5), c + egui::vec2(0.0, 1.5)], s);
+    ui.painter().line_segment([c + egui::vec2(0.0, 1.5), c + egui::vec2(4.0, -2.5)], s);
 }
 
 fn new_session_dir() -> PathBuf {
@@ -369,6 +391,12 @@ impl App {
             busy: None,
             key_input: String::new(),
             key_saved: false,
+            key_error: None,
+            key_show: false,
+            picture_error: None,
+            picture_link: None,
+            picture_words: None,
+            download: None,
             thumbs: Default::default(),
             thumbs_for: None,
             model_mtime: None,
@@ -382,6 +410,8 @@ impl App {
             report_view_h: 0.0,
             export_task: None,
             debug_click: None,
+            debug_drop: None,
+            debug_hover: false,
             settings_open: false,
             designer_open: false,
             backend_chosen: false,
@@ -443,6 +473,10 @@ impl App {
         if std::env::var("FUSHION_SHOT_SETTINGS").is_ok() {
             self.settings_open = true;
         }
+        // `FUSHION_SHOT_DROP` (a path): delivered like a file dropped on the window.
+        // `FUSHION_SHOT_HOVER`: the cue shown while a file is dragged over the window.
+        self.debug_drop = std::env::var_os("FUSHION_SHOT_DROP").map(PathBuf::from);
+        self.debug_hover = std::env::var_os("FUSHION_SHOT_HOVER").is_some();
         self.clamp_state();
     }
 
@@ -596,27 +630,136 @@ impl App {
 
     fn set_image(&mut self, ctx: &egui::Context, path: &Path) {
         let Some(s) = &mut self.session else { return };
-        match s.set_image(path) {
+        match intake::load_picture(path)
+            .and_then(|img| s.set_image_rgba(img).map_err(|e| format!("{e:#}")))
+        {
             Ok(()) => {
-                self.source_uploaded(ctx, format!("Picture set: {}", path.display()));
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                let msg = match intake::pdf_pages(path).filter(|_| pdf) {
+                    Some(n) if n > 1 => format!("Opened page 1 of {name} ({n} pages)"),
+                    Some(_) => format!("Opened {name} (its page as a picture)"),
+                    None => format!("Opened {name}"),
+                };
+                self.source_uploaded(ctx, msg);
             }
-            Err(e) => self.set_status(format!("{e:#}"), true),
+            Err(msg) => self.picture_failed(msg.into()),
+        }
+    }
+
+    /// Fetch the picture behind a pasted link in the background.
+    fn download_picture(&mut self, ctx: &egui::Context, url: String) {
+        let url = if url.starts_with("www.") { format!("https://{url}") } else { url };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let got = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .and_then(|c| c.get(&url).send())
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.bytes())
+                .map(|b| b.to_vec())
+                .map_err(|e| match e.status() {
+                    Some(s) => format!(
+                        "The link answered “{s}”, so there is no picture to download. Save the \
+                         picture from the browser and drop it here."
+                    ),
+                    None => "Couldn't reach that link. Check the address, or save the picture \
+                             from the browser and drop it here."
+                        .to_string(),
+                });
+            let _ = tx.send(got);
+            ctx.request_repaint();
+        });
+        self.download = Some(rx);
+        self.picture_error = None;
+        self.set_status("Downloading the picture…", false);
+    }
+
+    fn poll_download(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.download else { return };
+        let Ok(got) = rx.try_recv() else { return };
+        self.download = None;
+        let link = self.picture_link.clone();
+        let Some(s) = &mut self.session else { return };
+        match got
+            .and_then(|b| intake::decode_picture_bytes(&b))
+            .and_then(|img| s.set_image_rgba(img).map_err(|e| format!("{e:#}")))
+        {
+            Ok(()) => self.source_uploaded(ctx, "Picture downloaded from the link"),
+            Err(msg) => {
+                self.set_status("", false);
+                self.picture_failed(clip::NotPicture { message: msg, link, words: None });
+            }
+        }
+    }
+
+    /// A dropped or pasted picture could not be used: say why under the drop area
+    /// (and in the status bar on the kit screens, which have no drop area).
+    fn picture_failed(&mut self, e: clip::NotPicture) {
+        if self.leaf_sprout.open {
+            self.set_status(e.message.clone(), true);
+        }
+        self.picture_error = Some(e.message);
+        self.picture_link = e.link;
+        self.picture_words = e.words;
+    }
+
+    /// Open the file chooser for a picture (the Open picture… button and Ctrl+O).
+    fn choose_picture(&mut self, ctx: &egui::Context) {
+        let exts: Vec<&str> = intake::PICTURE_EXTS.iter().chain(intake::CONVERTED_EXTS).copied().collect();
+        if let Some(p) = rfd::FileDialog::new()
+            .add_filter(format!("Pictures ({})", intake::PICTURE_KINDS), &exts)
+            .pick_file()
+        {
+            self.set_image(ctx, &p);
+        }
+    }
+
+    /// Is a file being dragged over the window (or the capture hook says so)?
+    fn drop_hover(&self, ctx: &egui::Context) -> bool {
+        self.debug_hover || ctx.input(|i| !i.raw.hovered_files.is_empty())
+    }
+
+    /// Is a dialog open over the window? Esc then closes the dialog, not a tool.
+    fn dialog_open(&self) -> bool {
+        self.settings_open || self.designer_open || self.export_review.is_some() || self.filaments.picker_open
+    }
+
+    /// Ctrl+N: the current work is already saved in its session folder; start a new one.
+    fn new_session(&mut self, ctx: &egui::Context) {
+        let title = self.model().map(|m| m.title.clone()).filter(|t| !t.is_empty());
+        self.open_session(ctx, &new_session_dir());
+        if let Some(t) = title {
+            self.set_status(format!("New session. {t} is saved: Session › Recent."), false);
         }
     }
 
     /// Use the picture on the clipboard as the source image.
     fn paste_image(&mut self, ctx: &egui::Context) {
         let Some(s) = &mut self.session else { return };
-        match clip::read_image().and_then(|img| s.set_image_rgba(img).map_err(|e| format!("{e:#}")))
-        {
+        match clip::read_image().and_then(|img| {
+            s.set_image_rgba(img).map_err(|e| clip::NotPicture::from(format!("{e:#}")))
+        }) {
             Ok(()) => {
                 self.source_uploaded(ctx, "Picture pasted from the clipboard");
             }
-            Err(e) => self.set_status(e, true),
+            // A link straight to a picture file is fetched at once.
+            Err(e) if e.link.as_deref().is_some_and(intake::is_picture_link) => {
+                let url = e.link.clone().unwrap_or_default();
+                self.picture_link = e.link;
+                self.picture_words = None;
+                self.download_picture(ctx, url);
+            }
+            Err(e) => self.picture_failed(e),
         }
     }
 
     fn source_uploaded(&mut self, ctx: &egui::Context, status: impl Into<String>) {
+        self.picture_error = None;
+        self.picture_link = None;
+        self.picture_words = None;
         self.source_mtime = self.session.as_ref().and_then(|s| mtime(&s.source_png_path()));
         self.load_source_texture(ctx);
         if self.leaf_sprout_source {
@@ -922,9 +1065,13 @@ impl App {
                     ui.label(RichText::new("fuSHion").strong().size(15.0).color(ACCENT));
                     ui.separator();
                     let mut open: Option<PathBuf> = None;
-                    ui.menu_button("Session", |ui| {
-                        if ui.button("New session").clicked() {
+                    let mut choose = false;
+                    let session_menu = ui.menu_button("Session     ", |ui| {
+                        if ui.add(egui::Button::new("New session").shortcut_text("Ctrl+N")).clicked() {
                             open = Some(new_session_dir());
+                        }
+                        if ui.add(egui::Button::new("Open picture…").shortcut_text("Ctrl+O")).clicked() {
+                            choose = true;
                         }
                         if ui.button("Open folder…").clicked()
                             && let Some(d) = rfd::FileDialog::new()
@@ -959,15 +1106,20 @@ impl App {
                             }
                         }
                     });
+                    menu_chevron(ui, session_menu.response.rect);
                     if let Some(d) = open {
                         self.open_session(&ctx, &d);
                     }
-                    ui.menu_button("Saved models", |ui| {
+                    if choose {
+                        self.choose_picture(&ctx);
+                    }
+                    let saved_menu = ui.menu_button("Saved models     ", |ui| {
                         if ui.button("Leaf Sprout").clicked() {
                             self.leaf_sprout.open_reference(&ctx, &self.worker);
                             ui.close();
                         }
                     });
+                    menu_chevron(ui, saved_menu.response.rect);
                     if let Some(s) = &self.session {
                         let name = s
                             .dir
@@ -1033,10 +1185,20 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.handle_worker(&ctx, now);
+        self.poll_download(&ctx);
         self.poll_files(&ctx, now, false);
         // Keep polling the session folder even when idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
 
+        if std::env::var_os("FUSHION_DEBUG_INPUT").is_some() {
+            ctx.input(|i| {
+                for e in &i.raw.events {
+                    if !matches!(e, egui::Event::PointerMoved(_)) {
+                        eprintln!("input: {e:?} focused={}", i.raw.focused);
+                    }
+                }
+            });
+        }
         // Image dropped onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -1046,15 +1208,54 @@ impl eframe::App for App {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        let dropped = match self.debug_drop.take() {
+            Some(p) if now > 1.0 => vec![p],
+            keep => {
+                self.debug_drop = keep;
+                dropped
+            }
+        };
         if let Some(p) = dropped.first() {
             self.set_image(&ctx, p);
         }
 
-        // Ctrl+V pastes a picture (unless a text box has the keyboard, where it pastes text).
-        if !ctx.egui_wants_keyboard_input()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::V))
-        {
-            self.paste_image(&ctx);
+        // Ctrl+V pastes a picture (unless a text box has the keyboard, where it pastes
+        // text). egui turns Ctrl+V into a paste event, so look for that too.
+        if !ctx.egui_wants_keyboard_input() && !self.dialog_open() {
+            let pasted = ctx.input_mut(|i| {
+                let ev = i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))
+                });
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::V) || ev
+            });
+            if pasted {
+                self.paste_image(&ctx);
+            }
+        }
+        // Standard keys: Ctrl+O opens a picture, Ctrl+N starts a new session,
+        // Ctrl+, opens Settings, Esc closes the open dialog.
+        if !self.dialog_open() {
+            let (open, new, settings) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::N),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma),
+                )
+            });
+            if open {
+                self.choose_picture(&ctx);
+            }
+            if new && self.busy.is_none() {
+                self.new_session(&ctx);
+            }
+            if settings {
+                self.settings_open = true;
+            }
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.settings_open = false;
+            self.designer_open = false;
+            self.export_review = None;
+            self.filaments.picker_open = false;
         }
 
         self.handle_keys(&ctx);
@@ -1130,7 +1331,7 @@ impl eframe::App for App {
         }
 
         // Drop hint.
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let hovering = self.drop_hover(&ctx);
         if hovering {
             let screen = ctx.content_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -1141,9 +1342,16 @@ impl eframe::App for App {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop a picture to use it",
+                "Drop to open this picture",
                 egui::FontId::proportional(22.0),
                 Color32::WHITE,
+            );
+            painter.text(
+                screen.center() + egui::vec2(0.0, 28.0),
+                egui::Align2::CENTER_CENTER,
+                intake::PICTURE_KINDS,
+                egui::FontId::proportional(14.0),
+                Color32::from_gray(200),
             );
         }
 

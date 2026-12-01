@@ -4,7 +4,22 @@
 use image::RgbaImage;
 
 /// The picture on the clipboard, or why there isn't one.
-pub fn read_image() -> Result<RgbaImage, String> {
+/// Why the clipboard could not be used as a picture: a plain message with the fix,
+/// and the web link when one was pasted (so it can be opened).
+pub struct NotPicture {
+    pub message: String,
+    pub link: Option<String>,
+    /// Words that were pasted, so they can go to the designer as a note.
+    pub words: Option<String>,
+}
+
+impl From<String> for NotPicture {
+    fn from(message: String) -> Self {
+        Self { message, link: None, words: None }
+    }
+}
+
+pub fn read_image() -> Result<RgbaImage, NotPicture> {
     #[cfg(target_os = "linux")]
     {
         // arboard speaks X11 only here, which on a Wayland session sees only XWayland
@@ -34,16 +49,15 @@ pub fn read_image() -> Result<RgbaImage, String> {
     from_arboard()
 }
 
-fn from_arboard() -> Result<RgbaImage, String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| format!("no clipboard: {e}"))?;
+fn from_arboard() -> Result<RgbaImage, NotPicture> {
+    let mut cb = arboard::Clipboard::new()
+        .map_err(|e| NotPicture::from(format!("Could not reach the clipboard ({e}). Drop the picture here instead.")))?;
     match cb.get_image() {
         Ok(img) => RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
-            .ok_or_else(|| "the clipboard image is malformed".to_string()),
+            .ok_or_else(|| NotPicture::from("The copied picture could not be read. Save it as PNG and drop it here.".to_string())),
         Err(_) => {
-            // A copied file path as text.
-            let text = cb
-                .get_text()
-                .map_err(|_| "the clipboard has no picture".to_string())?;
+            // A copied file path, a link or words.
+            let text = cb.get_text().unwrap_or_default();
             from_path_text(&text)
         }
     }
@@ -57,7 +71,7 @@ fn from_tool(
     tool: &str,
     list_args: &[&str],
     read_args: impl Fn(&str) -> Vec<String>,
-) -> Option<Result<RgbaImage, String>> {
+) -> Option<Result<RgbaImage, NotPicture>> {
     use std::process::Command;
     let out = Command::new(tool).args(list_args).output().ok()?;
     if !out.status.success() {
@@ -75,7 +89,7 @@ fn from_tool(
             return Some(
                 image::load_from_memory(&bytes)
                     .map(|i| i.to_rgba8())
-                    .map_err(|e| format!("could not read the clipboard image: {e}")),
+                    .map_err(|_| NotPicture::from("The copied picture could not be read. Save it as PNG and drop it here.".to_string())),
             );
         }
     }
@@ -90,44 +104,24 @@ fn from_tool(
             return Some(from_path_text(&String::from_utf8_lossy(&bytes)));
         }
     }
-    Some(Err("the clipboard has no picture".into()))
+    Some(from_path_text(""))
 }
 
-/// The first line of `text` as an image file: a path or a `file://` link.
-fn from_path_text(text: &str) -> Result<RgbaImage, String> {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'));
-    let Some(line) = line else {
-        return Err("the clipboard has no picture".into());
-    };
-    let path = match line.strip_prefix("file://") {
-        Some(p) => percent_decode(p),
-        None => line.to_string(),
-    };
-    image::open(&path)
-        .map(|i| i.to_rgba8())
-        .map_err(|_| "the clipboard has no picture".to_string())
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
+/// Pasted text, read the way it was meant: a picture file's path (quoted, `file://`,
+/// `~/`) opens; a link, words or a missing file each get their own way forward.
+fn from_path_text(text: &str) -> Result<RgbaImage, NotPicture> {
+    use super::intake::{PastedText, pasted_text_message, read_pasted_text, unreadable_file_message};
+    match read_pasted_text(text) {
+        PastedText::Path(p) if p.is_file() => super::intake::load_picture(&p).map_err(NotPicture::from),
+        PastedText::Path(p) if p.is_dir() => Err(unreadable_file_message(&p, &[]).into()),
+        PastedText::Link(url) => {
+            Err(NotPicture { message: pasted_text_message(&PastedText::Link(url.clone())), link: Some(url), words: None })
         }
+        PastedText::Words(w) => Err(NotPicture {
+            message: pasted_text_message(&PastedText::Words(w)),
+            link: None,
+            words: Some(text.trim().to_string()),
+        }),
+        other => Err(pasted_text_message(&other).into()),
     }
-    String::from_utf8_lossy(&out).into_owned()
 }

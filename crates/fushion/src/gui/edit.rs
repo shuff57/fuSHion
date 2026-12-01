@@ -122,7 +122,7 @@ impl App {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || self.dialog_open() {
             return;
         }
         let (r, _, d) = self.cam.basis();

@@ -242,7 +242,12 @@ impl Session {
 
     /// Set the source image (any format `image` reads). Stored as PNG.
     pub fn set_image(&mut self, path: &Path) -> Result<()> {
-        let img = image::open(path).with_context(|| format!("reading image {}", path.display()))?.to_rgba8();
+        let img = image::ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .with_context(|| format!("reading image {}", path.display()))?
+            .decode()
+            .with_context(|| format!("reading image {}", path.display()))?
+            .to_rgba8();
         write_bytes_atomic(&self.dir.join("source.png"), &encode_png(&img)?)?;
         self.image = Some(img);
         self.refresh_picture_colours();

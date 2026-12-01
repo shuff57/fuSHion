@@ -31,6 +31,8 @@ wgpu.workspace = true
 bytemuck.workspace = true
 rfd.workspace = true
 arboard = "3"
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
+reqwest.workspace = true
 sha2 = "0.10"
 tempfile = "3"
 zip.workspace = true
