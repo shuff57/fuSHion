@@ -21,10 +21,29 @@ use crate::plate_export::{PlateMaterial, Spool};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Choices {
-    brand: String,
+    #[serde(alias = "brand", deserialize_with = "deserialize_brands")]
+    brands: BTreeSet<String>,
     family: String,
     filaments: BTreeMap<ColorId, u32>,
     slicer: Option<PathBuf>,
+}
+
+fn deserialize_brands<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedBrands {
+        Multiple(BTreeSet<String>),
+        Single(String),
+    }
+
+    Ok(match SavedBrands::deserialize(deserializer)? {
+        SavedBrands::Multiple(brands) => brands,
+        SavedBrands::Single(brand) if brand.is_empty() => BTreeSet::new(),
+        SavedBrands::Single(brand) => BTreeSet::from([brand]),
+    })
 }
 
 /// Application-wide choices, kept in `dirs::config_dir()/fushion/slicer.json`.
@@ -38,6 +57,7 @@ struct Shared {
 pub(super) struct PrintSetup {
     session: Option<PathBuf>,
     choices: Choices,
+    brand_search: String,
     shared: Shared,
     /// `None` until the first lookup; `Some(None)` means no slicer was found.
     slicer_cache: Option<Option<Slicer>>,
@@ -49,6 +69,7 @@ impl Default for PrintSetup {
         Self {
             session: None,
             choices: Choices::default(),
+            brand_search: String::new(),
             shared: load_shared(&shared_path()),
             slicer_cache: None,
             save_error: None,
@@ -91,6 +112,7 @@ impl PrintSetup {
         }
         self.session = Some(session.to_owned());
         self.choices = Choices::default();
+        self.brand_search.clear();
         self.save_error = None;
         self.slicer_cache = None;
         match std::fs::File::open(session.join("r05-print-setup.json")) {
@@ -121,11 +143,6 @@ impl PrintSetup {
             ui.colored_label(super::ERROR, error);
         }
         let families = filament::families();
-        let brands: BTreeSet<String> = filament::library()
-            .iter()
-            .filter(|f| self.choices.family.is_empty() || f.family == self.choices.family)
-            .map(|f| f.brand.clone())
-            .collect();
         // The three colour assignments are one group: filters narrow the list,
         // and every row is the same height as the sidebar's action buttons.
         egui::Frame::new()
@@ -144,6 +161,17 @@ impl PrintSetup {
                     // The material and brand filters are a narrower, advanced
                     // step: they stay one click away, and the closed header
                     // keeps saying what they are set to.
+                    let brand_summary = match self.choices.brands.len() {
+                        0 => "Any brand".to_owned(),
+                        1 => self
+                            .choices
+                            .brands
+                            .iter()
+                            .next()
+                            .cloned()
+                            .unwrap_or_default(),
+                        count => format!("{count} brands"),
+                    };
                     let summary = format!(
                         "Filter filaments: {} · {}",
                         if self.choices.family.is_empty() {
@@ -151,11 +179,7 @@ impl PrintSetup {
                         } else {
                             &self.choices.family
                         },
-                        if self.choices.brand.is_empty() {
-                            "any brand"
-                        } else {
-                            &self.choices.brand
-                        }
+                        brand_summary
                     );
                     egui::CollapsingHeader::new(RichText::new(summary).small().strong())
                         .id_salt("r05-filament-filter")
@@ -188,39 +212,73 @@ impl PrintSetup {
                                                 .changed();
                                         }
                                     });
+                                let brands: BTreeSet<_> = filament::library()
+                                    .iter()
+                                    .filter(|f| {
+                                        self.choices.family.is_empty()
+                                            || f.family == self.choices.family
+                                            || self.choices.brands.contains(&f.brand)
+                                    })
+                                    .map(|f| f.brand.as_str())
+                                    .collect();
                                 egui::ComboBox::from_id_salt("r05-brand")
                                     .width(width)
-                                    .selected_text(if self.choices.brand.is_empty() {
-                                        "Any brand"
-                                    } else {
-                                        &self.choices.brand
-                                    })
+                                    .height(260.0)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .selected_text(brand_summary)
                                     .show_ui(ui, |ui| {
-                                        changed |= ui
-                                            .selectable_value(
-                                                &mut self.choices.brand,
-                                                String::new(),
-                                                "Any brand",
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.brand_search)
+                                                .hint_text("Search brands")
+                                                .desired_width(width),
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !self.choices.brands.is_empty(),
+                                                egui::Button::new("Use any brand"),
                                             )
-                                            .changed();
-                                        for brand in &brands {
-                                            changed |= ui
-                                                .selectable_value(
-                                                    &mut self.choices.brand,
-                                                    brand.clone(),
-                                                    brand,
-                                                )
-                                                .changed();
+                                            .clicked()
+                                        {
+                                            self.choices.brands.clear();
+                                            changed = true;
                                         }
+                                        ui.separator();
+                                        let query = self.brand_search.trim().to_lowercase();
+                                        let mut matching = brands
+                                            .into_iter()
+                                            .filter(|brand| {
+                                                query.is_empty()
+                                                    || brand.to_lowercase().contains(&query)
+                                            })
+                                            .peekable();
+                                        if matching.peek().is_none() {
+                                            ui.weak("No matching brands.");
+                                        }
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("brand-results")
+                                            .max_height(168.0)
+                                            .show(ui, |ui| {
+                                                for brand in matching {
+                                                    let mut selected =
+                                                        self.choices.brands.contains(brand);
+                                                    if ui.checkbox(&mut selected, brand).changed() {
+                                                        if selected {
+                                                            self.choices
+                                                                .brands
+                                                                .insert(brand.to_owned());
+                                                        } else {
+                                                            self.choices.brands.remove(brand);
+                                                        }
+                                                        changed = true;
+                                                    }
+                                                }
+                                            });
                                     });
                             });
                         });
                     ui.add_space(2.0);
                     let prefs = FilamentPrefs {
-                        brands: [self.choices.brand.clone()]
-                            .into_iter()
-                            .filter(|s| !s.is_empty())
-                            .collect(),
+                        brands: self.choices.brands.clone(),
                         families: [self.choices.family.clone()]
                             .into_iter()
                             .filter(|s| !s.is_empty())
@@ -228,10 +286,9 @@ impl PrintSetup {
                         plain_only: false,
                         ..FilamentPrefs::default()
                     };
-                    egui::ScrollArea::vertical()
-                        .id_salt("r05-filaments")
-                        .max_height(300.0)
-                        .show(ui, |ui| {
+                    // No scroll area of its own: the rail scrolls, so there is only
+                    // ever one scrollbar.
+                    ui.vertical(|ui| {
                             for (&code, (name, rgb)) in colors {
                                 let picked = self.spool(code);
                                 ui.horizontal(|ui| {
@@ -531,6 +588,22 @@ fn orca_flatpak_installed() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn brand_filters_load_old_settings_and_round_trip_multiple_brands() {
+        let mut choices: Choices = serde_json::from_str(r#"{"brand":"Prusament"}"#).unwrap();
+        assert_eq!(choices.brands, BTreeSet::from(["Prusament".to_owned()]));
+
+        choices.brands.insert("Polymaker".to_owned());
+        let json = serde_json::to_string(&choices).unwrap();
+        let restored: Choices = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.brands, choices.brands);
+
+        for saved in [r#"{"brand":""}"#, "{}"] {
+            let choices: Choices = serde_json::from_str(saved).unwrap();
+            assert!(choices.brands.is_empty());
+        }
+    }
+
     use super::*;
 
     #[test]

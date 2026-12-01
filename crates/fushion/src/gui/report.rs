@@ -41,25 +41,36 @@ pub(super) fn swatch_grid(
     out
 }
 
+/// A report row: the label in a fixed column, its value right after it.
 fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(k).weak());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(v);
-        });
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            k,
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        );
+        ui.label(v);
     });
 }
 
 impl App {
     pub(super) fn report_panel(&mut self, ui: &mut egui::Ui) {
+        // Export is the last step after a build: pinned to the bottom so a long
+        // filament list can never push it out of sight.
+        egui::Panel::bottom("report_export")
+            .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 10, bottom: 4 }))
+            .show(ui, |ui| self.export_section(ui));
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 self.edit_section(ui);
                 self.report_section(ui);
                 self.filaments_section(ui);
                 self.printed_gallery(ui);
-                self.export_section(ui);
             });
     }
 
@@ -71,8 +82,15 @@ impl App {
         ui.add_space(4.0);
         ui.add_enabled_ui(!busy && s.model.is_some(), |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tool, Tool::Select, "Select");
-                ui.selectable_value(&mut self.tool, Tool::Add, "Add part");
+                ui.spacing_mut().interact_size.y = 32.0;
+                for (tool, label) in [(Tool::Select, "Select"), (Tool::Add, "Add part")] {
+                    if ui
+                        .add(egui::Button::selectable(self.tool == tool, label).frame_when_inactive(true))
+                        .clicked()
+                    {
+                        self.tool = tool;
+                    }
+                }
                 if ui
                     .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
                     .on_hover_text("Ctrl+Z")
@@ -398,14 +416,26 @@ impl App {
         ui.add_space(2.0);
         let busy = self.export_task.is_some();
         let can_export = has_model && !busy && !self.brickifying && self.busy.is_none();
-        let label = if busy {
-            "Exporting…"
-        } else if self.source_tex.is_some() {
-            "Compare with source…"
+        if !has_model {
+            // Nothing to export yet: say so instead of showing a dead button.
+            ui.label(RichText::new("Build a model to export it.").small().weak());
+            return;
+        }
+        let label = if busy { "Exporting…" } else { "Export to folder…" };
+        // Once a model exists, exporting it is the next step: the one amber button.
+        let button = if can_export {
+            egui::Button::new(RichText::new(label).strong().color(Color32::from_rgb(25, 20, 12))).fill(ACCENT)
         } else {
-            "Export to folder…"
+            egui::Button::new(label)
         };
-        let pressed = ui.add_enabled(can_export, egui::Button::new(label)).clicked();
+        let pressed = ui
+            .add_enabled(can_export, button.min_size(egui::vec2(ui.available_width(), 34.0)))
+            .on_hover_text(if self.source_tex.is_some() {
+                "Shows the build beside your picture first, then saves the files."
+            } else {
+                "Choose a folder for the model, parts list and print files."
+            })
+            .clicked();
         if pressed && self.source_tex.is_some() && let Some(model) = &s.model {
             let view = if model.mode == sf_core::ModelMode::Relief {
                 sf_render::View::Top

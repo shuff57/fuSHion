@@ -292,7 +292,7 @@ impl App {
         // Toolbar overlay.
         let tb = egui::Rect::from_min_size(
             viewer_rect.min + egui::vec2(10.0, 10.0),
-            egui::vec2(viewer_rect.width() - 20.0, 30.0),
+            egui::vec2(viewer_rect.width() - 20.0, 44.0),
         );
         let mut tbui = ui.new_child(
             egui::UiBuilder::new()
@@ -302,30 +302,29 @@ impl App {
         egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(24, 26, 30, 225))
             .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(6, 3))
+            .inner_margin(egui::Margin::symmetric(6, 4))
             .show(&mut tbui, |ui| {
+                // The same 32 px view buttons as the print kit's viewer.
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for p in Preset::ALL {
-                        if ui
-                            .add(egui::Button::new(RichText::new(p.label()).small()).frame(false))
-                            .clicked()
-                        {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let size = egui::vec2(52.0, 32.0);
+                    for p in [Preset::Iso, Preset::Front, Preset::Right, Preset::Top] {
+                        if ui.add(egui::Button::new(p.label()).min_size(size)).clicked() {
                             self.cam.set_preset(p);
                             self.fit();
                         }
                     }
-                    ui.separator();
                     if ui
-                        .add(egui::Button::new(RichText::new("Fit").small()).frame(false))
+                        .add(egui::Button::new("Fit").min_size(size))
                         .on_hover_text("Frame the model")
                         .clicked()
                     {
                         self.fit();
                     }
-                    let edges_label = RichText::new("Edges").small();
+                    ui.separator();
                     if ui
-                        .add(egui::Button::selectable(self.edges, edges_label).frame(false))
+                        .add(egui::Button::selectable(self.edges, "Edges").min_size(size))
+                        .on_hover_text("Outline every part")
                         .clicked()
                     {
                         self.edges = !self.edges;

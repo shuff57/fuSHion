@@ -129,14 +129,11 @@ impl KitReview {
         }
     }
 
-    pub fn edit_colors(&mut self, ui: &mut egui::Ui) {
+    /// The selected piece's colour picker; returns whether anything was drawn (nothing
+    /// until a piece is clicked, so the viewer toolbar stays where it is on every tab).
+    pub fn edit_colors(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(index) = self.assembly.selected else {
-            ui.label(
-                egui::RichText::new("Click a piece in the preview to change its color.")
-                    .small()
-                    .weak(),
-            );
-            return;
+            return false;
         };
         let part = &self.assembly.model.placements[index];
         let name = part_name(part).to_owned();
@@ -178,6 +175,7 @@ impl KitReview {
         if let Some(error) = &self.color_error {
             ui.colored_label(super::ERROR, error);
         }
+        true
     }
 
     fn save_colors(&self) -> anyhow::Result<()> {

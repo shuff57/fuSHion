@@ -206,3 +206,69 @@ Every phase gained ground over Round 5. Progress and completion gained the most,
 Native save and import into actual OrcaSlicer were exercised in a scratch profile. OrcaSlicer flagged a floating leaf region in Preview and prime tower proximity on the multicolor handoff. The panel scores assess the app workflow. The warnings are about print setup and geometry.
 
 [OrcaSlicer reference captures](../../ux-captures/orcaslicer-reference/README.md) · [Round 6 verification](../../ux-captures/phase-abcd-r6/README.md)
+
+---
+
+# Run 2026-12-01 · Phases A→D with a new panel
+
+**The rule:** each locked item below was scored and kept on purpose. Do not undo, move back or re-expand any of them unless the owner says so. A fix that has to touch one keeps the property it protects (in square brackets).
+
+## Panel
+
+- `claudeAgent_claude_proxy:claude-opus-5-5 @high` (Opus)
+- `codex:gpt-6.2-sol @high` (GPT Sol)
+
+A new panel and a new scene set: these scores do not compare with the DeepSeek rounds above. Target 8.0 per phase (or a plateau, or three fix rounds).
+
+## Scorecard (this run)
+
+| Phase | Start | Opus | GPT Sol | Mean | Date | Commit |
+|---|---|---|---|---|---|---|
+| A, layout (rounds 0-2, plateau) | 4.95 | 5.6 | 6.4 | 6.0 | 2026-12-01 | see git log "UX council Phase A" |
+
+## Phase A: locked (owner approved 2026-12-01)
+
+1. One amber main button per state. Free design: **Open picture…** (no picture) → **Set up a designer…** (picture, no designer) → **Build printable bricks** → **Export to folder…** (after a build; the build button becomes a plain "Rebuild from the picture"). Kit: Review the kit, Open build plate, Save 3MF…, Save print kit…. (`gui/design.rs`, `gui/report.rs`, `gui/leaf_sprout.rs`) [one obvious next step]
+2. Selected toggles and chips are a neutral fill with amber text (`apply_theme` `selection.bg_fill`); the active kit tab is a raised neutral with an amber underline (`leaf_sprout.rs` `tab`). Solid amber is only the main button. [the main action stands out]
+3. 32 px click targets: global `interact_size.y = 32`, the free-design viewer toolbar Iso/Front/Right/Top/Fit/Edges (`edit.rs`), Edit toggles, Open/Paste picture, Settings controls. [desktop-size targets]
+4. Build plate: Slicer + Save 3MF follow the colour list, pinned to the rail's bottom only when the setup does not fit (`plate_actions`, `actions_pinned`); one scroll area, solid scrollbars (`ScrollStyle::solid`). [Save is always in reach, no dead gap]
+5. Export pinned to the bottom of the report column (`report_panel`). [the next step stays visible after a build]
+6. Settings is a centred `egui::Modal` over a dimmed window with an amber Done; the API key and Effort sit under the Claude API option (`api_options`). [nothing hidden behind it; options next to what they change]
+7. Report rows put the value right after a fixed label column (`kv`); no dead Build/Export button when there is nothing to act on, a one-line next step instead. [less to decode]
+
+## Scenes
+
+| ID | Screen and state | How it is reached |
+|---|---|---|
+| A01 | First run, nothing open | empty session |
+| A02 | First run, Settings open | empty session, click Settings |
+| A03 | Own picture (owl) opened, nothing built | session with the owl `source.png` only |
+| A04 | Owl designed and built by the app | owl-sol-1 session files (model, spec, report, renders) |
+| A05 | Leaf Sprout kit, Assembly tab (opens there) | session with the reference cartoon |
+| A06 | Kit, Design tab | click Design tab |
+| A07 | Kit, Build plate tab | click Build plate tab |
+| A08 | Kit, Instructions tab | click Instructions tab |
+| A09 | Narrow 1024 × 720, kit Build plate | seeded, 1024 × 720 screen |
+| A10 | Narrow 1024 × 720, first run | empty, 1024 × 720 screen |
+
+## Choices already decided (don't reopen as new findings)
+
+- Any AI provider can design; the Settings designer list stays. Owner decision.
+- Printed builds are the default; LEGO-part builds are the alternative. Owner decision.
+- A recognised Leaf Sprout picture opens its finished R05 kit in the four-tab workspace. Owner decision.
+
+## Still open
+
+- (L) **Owner asked 2026-12-01: unify the frame.** The kit workspace has a second header row of tabs, a different rail-title position, no right column and a shorter viewer toolbar. Move the four kit tabs into the top bar; same rail title and toolbar on every screen; all four tabs stay.
+- (S) Help and status text is 8-9 px low-contrast grey; set a 12 px minimum at 4.5:1.
+- (M) Secondary full-width buttons have left-aligned labels and read as text inputs; the 100% scale field reads as a button.
+- (S) Disclosure rows (Part codes, Individual fit-test files, Filter filaments, Brands…) are 12-16 px targets.
+- (M) Save print kit sits far from checklist steps 1-2 that use its files.
+- (S) Report colour counts sit far from their names; filament swatch labels float between dropdowns.
+- (S) Radio circles about 1.5:1; checklist progress track nearly invisible; Edit row shows Select active with no model.
+- (S) A "Build settings" link beside the build button (part budget and height are only in Settings).
+
+## Builder notes
+
+- Captures: `ux-captures/council-2026-12-01/` (`app.sh` helpers, `round.sh <out>` captures every scene). Xvfb at a fixed size, scratch HOME/XDG dirs, `PATH=/usr/local/bin:/usr/bin:/bin`, one app at a time.
+- Panel prompts are made with `fill_critic.py --reply` for both members; replies are written into `panel/<member>-<phase>-r<N>.jsonl` by the builder.

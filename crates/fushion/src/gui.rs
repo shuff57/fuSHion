@@ -85,12 +85,17 @@ fn apply_theme(ctx: &egui::Context) {
     v.window_fill = Color32::from_rgb(32, 34, 39);
     v.extreme_bg_color = Color32::from_rgb(19, 20, 23);
     v.faint_bg_color = Color32::from_rgb(33, 35, 40);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
+    // Selected toggles and chips are a neutral fill with amber text, so solid
+    // amber stays the mark of the one main button.
+    v.selection.bg_fill = Color32::from_rgb(64, 69, 80);
     v.selection.stroke.color = ACCENT;
     v.hyperlink_color = ACCENT;
     v.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(44, 47, 53);
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 45, 51);
     v.widgets.inactive.bg_fill = Color32::from_rgb(42, 45, 51);
+    // Controls show their edge (checkboxes, radios, fields, buttons): 3:1 or
+    // better against the panels.
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_gray(112));
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 58, 66);
     v.widgets.active.weak_bg_fill = Color32::from_rgb(62, 66, 75);
     v.slider_trailing_fill = true;
@@ -98,7 +103,10 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(8.0, 4.0);
-        s.spacing.interact_size.y = 24.0;
+        // Desktop-size click targets everywhere (buttons, toggles, disclosures).
+        s.spacing.interact_size.y = 32.0;
+        // Scrollbars always drawn where a list scrolls, so a cut-off list reads as scrollable.
+        s.spacing.scroll = egui::style::ScrollStyle::solid();
     });
 }
 
@@ -466,7 +474,18 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.source_uploaded(ctx, format!("Opened session {name}"));
+                let _ = name;
+                let title = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.model.as_ref())
+                    .map(|m| m.title.clone())
+                    .filter(|t| !t.is_empty());
+                let text = match title {
+                    Some(t) => format!("Opened {t}"),
+                    None => "Opened a new session".to_string(),
+                };
+                self.source_uploaded(ctx, text);
             }
             Err(e) => self.set_status(format!("Could not open {}: {e:#}", dir.display()), true),
         }
@@ -933,8 +952,7 @@ impl App {
                                 .filter(|title| !title.is_empty()).unwrap_or("Untitled");
                             ui.label(RichText::new(title).strong());
                         }
-                        ui.label(RichText::new(name).weak().small())
-                            .on_hover_text(s.dir.display().to_string());
+                        let _ = name;
                     }
                 });
             });

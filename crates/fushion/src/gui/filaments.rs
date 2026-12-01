@@ -97,19 +97,29 @@ fn match_row(ui: &mut egui::Ui, m: &Match, picked: bool) -> bool {
     ui.horizontal(|ui| {
         ui.add_space(22.0);
         swatch(ui, f.rgb, 14.0, picked).on_hover_text(f.hex());
+        // The name column stops short of the button, so long names never run into it.
+        let name_w = (ui.available_width() - 64.0).max(80.0);
         ui.vertical(|ui| {
+            ui.set_max_width(name_w);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(format!("{} {}", f.brand, f.name)).strong());
-            ui.label(RichText::new(format!("{} · dE {:.1} {}", f.material, m.delta_e, m.closeness())).small().weak());
+            ui.add(egui::Label::new(RichText::new(format!("{} {}", f.brand, f.name)).strong()).truncate())
+                .on_hover_text(format!("{} {}", f.brand, f.name));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} · dE {:.1} {}", f.material, m.delta_e, m.closeness())).small().weak());
+                if !f.url.is_empty() {
+                    ui.hyperlink_to(RichText::new("shop").small(), &f.url).on_hover_text(&f.url);
+                }
+            });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if picked {
                 ui.label(RichText::new("✓ picked").color(ACCENT).small());
-            } else if ui.small_button("Use").on_hover_text("Print this colour in this filament").clicked() {
+            } else if ui
+                .add(egui::Button::new("Use").min_size(egui::vec2(48.0, 28.0)))
+                .on_hover_text("Print this colour in this filament")
+                .clicked()
+            {
                 pick = true;
-            }
-            if !f.url.is_empty() {
-                ui.hyperlink_to(RichText::new("link").small(), &f.url).on_hover_text(&f.url);
             }
         });
     });
@@ -182,14 +192,16 @@ impl App {
                 ui.horizontal(|ui| {
                     swatch(ui, fl.rgb, 18.0, false).on_hover_text(fl.hex());
                     ui.vertical(|ui| {
+                        ui.set_max_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(format!("{} {}", fl.brand, fl.name)).strong());
-                        ui.label(RichText::new(&fl.material).small().weak());
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !fl.url.is_empty() {
-                            ui.hyperlink_to(RichText::new("link").small(), &fl.url).on_hover_text(&fl.url);
-                        }
+                        ui.add(egui::Label::new(RichText::new(format!("{} {}", fl.brand, fl.name)).strong()).truncate())
+                            .on_hover_text(format!("{} {}", fl.brand, fl.name));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&fl.material).small().weak());
+                            if !fl.url.is_empty() {
+                                ui.hyperlink_to(RichText::new("shop").small(), &fl.url).on_hover_text(&fl.url);
+                            }
+                        });
                     });
                 });
                 ui.horizontal_wrapped(|ui| {

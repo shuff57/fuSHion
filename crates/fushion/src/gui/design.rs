@@ -112,11 +112,23 @@ impl App {
         }
         let open_clicked = resp.clicked();
         ui.add_space(4.0);
+        // With no picture yet, opening one is the screen's one main action.
+        let no_picture = self.source_tex.is_none();
         let (open_btn, paste_btn) = ui
             .horizontal(|ui| {
-                let o = ui.button("Open picture…").clicked();
+                let open = if no_picture {
+                    egui::Button::new(
+                        RichText::new("Open picture…")
+                            .strong()
+                            .color(Color32::from_rgb(25, 20, 12)),
+                    )
+                    .fill(ACCENT)
+                } else {
+                    egui::Button::new("Open picture…")
+                };
+                let o = ui.add(open.min_size(egui::vec2(0.0, 32.0))).clicked();
                 let p = ui
-                    .button("Paste picture")
+                    .add(egui::Button::new("Paste picture").min_size(egui::vec2(0.0, 32.0)))
                     .on_hover_text("Use the image on the clipboard (Ctrl+V)")
                     .clicked();
                 (o, p)
@@ -170,16 +182,44 @@ impl App {
             } else {
                 "Build with catalog bricks"
             };
-            let design = ui.add_enabled(
-                !busy && backend_ok && has_image,
+            let ready = !busy && backend_ok && has_image;
+            if has_image && !backend_ok && !busy {
+                // The picture is in, but nothing can design it yet: setting up a
+                // designer is the next step, so it is the main button.
+                let setup = ui.add(
+                    egui::Button::new(
+                        RichText::new("Set up a designer…")
+                            .strong()
+                            .color(Color32::from_rgb(25, 20, 12)),
+                    )
+                    .fill(ACCENT)
+                    .min_size(egui::vec2(ui.available_width(), 34.0)),
+                );
+                if setup.clicked() {
+                    self.settings_open = true;
+                }
+                ui.add_space(4.0);
+            }
+            let built = self.model().is_some();
+            // Amber only when it is the next step: pressable and nothing built yet.
+            // After a build, exporting is next, so this becomes a plain Rebuild.
+            let action = if built && ready { "Rebuild from the picture" } else { action };
+            let button = if ready && !built {
                 egui::Button::new(
                     RichText::new(action)
                         .strong()
                         .color(Color32::from_rgb(25, 20, 12)),
                 )
                 .fill(ACCENT)
-                .min_size(egui::vec2(ui.available_width(), 34.0)),
-            );
+            } else {
+                egui::Button::new(action)
+            };
+            // Without a picture there is nothing to build: no dead button, just the next step.
+            let design = if has_image {
+                ui.add_enabled(ready, button.min_size(egui::vec2(ui.available_width(), 34.0)))
+            } else {
+                ui.label(RichText::new("Open a picture, then build it into printable bricks.").small().weak())
+            };
             let design = if !has_image {
                 design.on_disabled_hover_text("Open a picture first")
             } else if !backend_ok {
@@ -355,24 +395,99 @@ impl App {
         if !self.settings_open {
             return;
         }
-        let mut open = self.settings_open;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .default_pos(egui::pos2(300.0, 110.0))
-            .show(ctx, |ui| {
-                ui.set_min_width(330.0);
-                self.settings_body(ui);
+        // A modal: the window behind is dimmed and the dialog is centred, so it
+        // never sits half over the rail it was opened from.
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Settings").size(16.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Done").strong().color(Color32::from_rgb(25, 20, 12)),
+                            )
+                            .fill(ACCENT)
+                            .min_size(egui::vec2(72.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
             });
-        self.settings_open = open;
+            ui.separator();
+            let room = (ctx.content_rect().height() - 160.0).max(240.0);
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                .min_scrolled_height(room.min(640.0))
+                .show(ui, |ui| self.settings_body(ui));
+        });
+        if close || modal.should_close() {
+            self.settings_open = false;
+        }
     }
 
     /// Everything that is not the picture, the main action or the
     /// conversation: model size, the designer, and its sign-in.
+    /// The API designer's own options, folded under its choice.
+    fn api_options(&mut self, ui: &mut egui::Ui) {
+        ui.indent("api-options", |ui| {
+        ui.label(
+            RichText::new("API key: stored in your config folder, readable only by you.")
+                .small()
+                .weak(),
+        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.key_input)
+                    .password(true)
+                    .hint_text("sk-ant-…")
+                    .desired_width(210.0),
+            );
+            if ui
+                .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save key"))
+                .clicked()
+            {
+                match save_api_key(&self.key_input) {
+                    Ok(()) => {
+                        self.key_saved = true;
+                        self.refresh_api_status();
+                        if self.api_status.is_ok() && self.busy.is_none() {
+                            self.backend = Backend::Api;
+                        }
+                    }
+                    Err(e) => self.set_status(format!("Could not save the key: {e}"), true),
+                }
+                // Never keep the key in memory longer than needed.
+                self.key_input.clear();
+            }
+        });
+        if self.key_saved {
+            ui.label(RichText::new("Saved").small().color(OK));
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Effort").small().weak());
+            for e in EFFORTS {
+                if ui
+                    .add(egui::Button::selectable(self.effort == e, e).frame_when_inactive(true))
+                    .on_hover_text("Higher effort thinks longer.")
+                    .clicked()
+                {
+                    self.effort = e.to_string();
+                }
+            }
+        });
+        });
+    }
+
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy.is_some() || self.brickifying;
+        // Desktop-size targets and slider rails that show against the dialog.
+        ui.spacing_mut().interact_size.y = 32.0;
+        ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_gray(78);
 
         section(ui, "Model options");
         ui.horizontal(|ui| {
@@ -475,11 +590,12 @@ impl App {
             }
             if !api_ok {
                 ui.label(
-                    RichText::new("Not connected yet. Add your API key below, then choose it here.")
+                    RichText::new("Not connected yet. Add your API key here, then choose it.")
                         .small()
                         .weak(),
                 );
             }
+            self.api_options(ui);
             if ui
                 .add_enabled(
                     cc_ok,
@@ -537,54 +653,6 @@ impl App {
             }
         });
 
-        ui.add_space(10.0);
-        section(ui, "Anthropic API key");
-        ui.label(
-            RichText::new("Only needed for the API designer. Stored in your config folder, readable only by you.")
-                .small()
-                .weak(),
-        );
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.key_input)
-                    .password(true)
-                    .hint_text("sk-ant-…")
-                    .desired_width(210.0),
-            );
-            if ui
-                .add_enabled(!self.key_input.trim().is_empty(), egui::Button::new("Save"))
-                .clicked()
-            {
-                match save_api_key(&self.key_input) {
-                    Ok(()) => {
-                        self.key_saved = true;
-                        self.refresh_api_status();
-                        if self.api_status.is_ok() && self.busy.is_none() {
-                            self.backend = Backend::Api;
-                        }
-                    }
-                    Err(e) => self.set_status(format!("Could not save the key: {e}"), true),
-                }
-                // Never keep the key in memory longer than needed.
-                self.key_input.clear();
-            }
-        });
-        if self.key_saved {
-            ui.label(RichText::new("Saved").small().color(OK));
-        }
-
-        ui.add_space(10.0);
-        section(ui, "Effort");
-        ui.horizontal(|ui| {
-            for e in EFFORTS {
-                ui.selectable_value(&mut self.effort, e.to_string(), e);
-            }
-        });
-        ui.label(
-            RichText::new("Higher effort thinks longer (API designer).")
-                .small()
-                .weak(),
-        );
     }
 }
 

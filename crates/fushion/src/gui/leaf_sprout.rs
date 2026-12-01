@@ -30,6 +30,10 @@ pub(super) struct LeafSprout {
     started_at: Option<f64>,
     /// How long the last finished build actually took, once it is known.
     last_build_secs: Option<f64>,
+    /// The Build plate's save actions are pinned to the rail's bottom (only when
+    /// the setup is too tall for the window), and how tall they were last frame.
+    actions_pinned: bool,
+    actions_h: f32,
 }
 
 impl Default for LeafSprout {
@@ -45,6 +49,8 @@ impl Default for LeafSprout {
             checklist: AssemblyChecklist::default(),
             started_at: None,
             last_build_secs: None,
+            actions_pinned: false,
+            actions_h: 0.0,
         }
     }
 }
@@ -185,8 +191,9 @@ impl LeafSprout {
     }
 
     pub fn design_preview(&mut self, ui: &mut egui::Ui, generation: &mut u64) {
-        if let Some(review) = &mut self.review {
-            review.edit_colors(ui);
+        if let Some(review) = &mut self.review
+            && review.edit_colors(ui)
+        {
             ui.separator();
         }
         self.model_preview(ui, false, generation);
@@ -358,12 +365,34 @@ impl LeafSprout {
     /// when a tab has more setup than fits.
     pub fn rail(&mut self, ui: &mut egui::Ui) -> bool {
         let mut rebuild = false;
-        egui::ScrollArea::vertical()
+        let room = ui.available_height();
+        if self.actions_pinned {
+            egui::Panel::bottom("plate_actions")
+                .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 0 }))
+                .show(ui, |ui| {
+                    let r = ui.scope(|ui| self.plate_actions(ui)).response;
+                    self.actions_h = r.rect.height() + 8.0;
+                });
+        }
+        let pinned = self.actions_pinned;
+        let out = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 rebuild = self.controls(ui);
+                if !pinned {
+                    ui.add_space(4.0);
+                    let r = ui.scope(|ui| self.plate_actions(ui)).response;
+                    self.actions_h = r.rect.height() + 8.0;
+                }
             });
+        let total = out.content_size.y + if pinned { self.actions_h } else { 0.0 };
+        let want = total > room + 1.0;
+        if want != self.actions_pinned {
+            self.actions_pinned = want;
+            ui.ctx().request_repaint();
+        }
         rebuild
     }
 
@@ -382,10 +411,141 @@ impl LeafSprout {
     /// Stacked fallback for a window too narrow for two columns.
     pub fn show(&mut self, ui: &mut egui::Ui, worker: &Worker, generation: &mut u64) {
         let rebuild = self.controls(ui);
+        self.plate_actions(ui);
         ui.add_space(8.0);
         self.preview(ui, ui.available_height().max(120.0), generation);
         if rebuild {
             self.start(ui.ctx(), worker);
+        }
+    }
+
+    /// The Build plate's handoff: slicer, then the one save action. Follows the setup,
+    /// or is pinned to the bottom of the rail when the setup is too tall to fit.
+    fn plate_actions(&mut self, ui: &mut egui::Ui) {
+        if self.view != KitView::BuildPlate || matches!(self.state, State::Building) {
+            return;
+        }
+        let State::Built { kit, .. } = &self.state else { return };
+        if kit.percent != self.percent {
+            return;
+        }
+        let Some(review) = &self.review else { return };
+        section(ui, "Slicer");
+        let slicer = self.print_setup.slicer();
+        match &slicer {
+            Some(chosen) => {
+                let name = chosen.label();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&name).strong());
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new("Change…")
+                                        .min_size(egui::vec2(0.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                self.status = Some(Status::from_chooser(
+                                    self.print_setup.choose_slicer(),
+                                ));
+                            }
+                        },
+                    );
+                });
+                ui.label(
+                    RichText::new("Saving also opens the plate in this slicer.")
+                        .small()
+                        .weak(),
+                );
+            }
+            None => {
+                ui.label(
+                    RichText::new(
+                        "No slicer chosen yet — 3MF files still save normally.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                if ui
+                    .add(wide(ui, egui::Button::new("Choose slicer…")))
+                    .clicked()
+                {
+                    self.status = Some(Status::from_chooser(
+                        self.print_setup.choose_slicer(),
+                    ));
+                }
+            }
+        }
+        ui.add_space(10.0);
+
+        let (send, export) = match &slicer {
+            Some(chosen) => {
+                let label = format!("Save & open in {}", chosen.label());
+                let send = ui.add(wide(ui, primary_button(&label))).clicked();
+                ui.add_space(6.0);
+                let export = ui
+                    .add(wide(ui, egui::Button::new("Save 3MF only…")))
+                    .clicked();
+                (send, export)
+            }
+            None => {
+                let export =
+                    ui.add(wide(ui, primary_button("Save 3MF…"))).clicked();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Pick the folder and the file is saved there. Choose a \
+                         slicer above to open it in one step next time.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                (false, export)
+            }
+        };
+
+        if export || (send && slicer.is_some()) {
+            let destination = rfd::FileDialog::new()
+                .add_filter("3MF", &["3mf"])
+                .set_file_name(format!("leaf-sprout-r05-{}pct.3mf", kit.percent))
+                .save_file();
+            match destination {
+                Some(path) => {
+                    let materials = review.plate_materials(&self.print_setup);
+                    let saved = crate::plate_export::save(
+                        &kit.path(BUILD_PLATE_NAME),
+                        &path,
+                        &materials,
+                    )
+                    .map_err(|error| {
+                        format!("Could not save the plate: {error:#}")
+                    });
+                    self.status = Some(match saved {
+                        Err(error) => Status::Error(error),
+                        Ok(()) => match (&slicer, send) {
+                            (Some(chosen), true) => {
+                                match PrintSetup::open_in_slicer(chosen, &path) {
+                                    Ok(()) => Status::Opened {
+                                        path,
+                                        slicer: chosen.label(),
+                                    },
+                                    Err(error) => Status::LaunchFailed {
+                                        path,
+                                        slicer: chosen.label(),
+                                        error: error.to_string(),
+                                    },
+                                }
+                            }
+                            _ => Status::Saved(path),
+                        },
+                    });
+                }
+                None => {
+                    self.status = Some(Status::Info("No file was saved.".into()))
+                }
+            }
         }
     }
 
@@ -395,15 +555,15 @@ impl LeafSprout {
         match self.view {
             KitView::Design => return false,
             KitView::Assembly => {
-                ui.heading("Leaf Sprout R05");
+                ui.label(RichText::new("Leaf Sprout R05").size(18.0).strong());
                 ui.label(RichText::new("43 pieces and a display base").weak());
             }
             KitView::BuildPlate => {
-                ui.heading("Build plate");
+                ui.label(RichText::new("Build plate").size(18.0).strong());
                 ui.label(RichText::new("Size, colors, and the file you print.").weak());
             }
             KitView::Instructions => {
-                ui.heading("Print files");
+                ui.label(RichText::new("Print files").size(18.0).strong());
                 ui.label(
                     RichText::new("Save what you print, then follow the five build stages.")
                         .weak(),
@@ -521,123 +681,6 @@ impl LeafSprout {
                         self.print_setup.show(ui, &colors);
                         ui.add_space(12.0);
 
-                        section(ui, "Slicer");
-                        let slicer = self.print_setup.slicer();
-                        match &slicer {
-                            Some(chosen) => {
-                                let name = chosen.label();
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&name).strong());
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new("Change…")
-                                                        .min_size(egui::vec2(0.0, 32.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.status = Some(Status::from_chooser(
-                                                    self.print_setup.choose_slicer(),
-                                                ));
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new("Saving also opens the plate in this slicer.")
-                                        .small()
-                                        .weak(),
-                                );
-                            }
-                            None => {
-                                ui.label(
-                                    RichText::new(
-                                        "No slicer chosen yet — 3MF files still save normally.",
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
-                                if ui
-                                    .add(wide(ui, egui::Button::new("Choose slicer…")))
-                                    .clicked()
-                                {
-                                    self.status = Some(Status::from_chooser(
-                                        self.print_setup.choose_slicer(),
-                                    ));
-                                }
-                            }
-                        }
-                        ui.add_space(10.0);
-
-                        let (send, export) = match &slicer {
-                            Some(chosen) => {
-                                let label = format!("Save & open in {}", chosen.label());
-                                let send = ui.add(wide(ui, primary_button(&label))).clicked();
-                                ui.add_space(6.0);
-                                let export = ui
-                                    .add(wide(ui, egui::Button::new("Save 3MF only…")))
-                                    .clicked();
-                                (send, export)
-                            }
-                            None => {
-                                let export =
-                                    ui.add(wide(ui, primary_button("Save 3MF…"))).clicked();
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(
-                                        "Pick the folder and the file is saved there. Choose a \
-                                         slicer above to open it in one step next time.",
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
-                                (false, export)
-                            }
-                        };
-
-                        if export || (send && slicer.is_some()) {
-                            let destination = rfd::FileDialog::new()
-                                .add_filter("3MF", &["3mf"])
-                                .set_file_name(format!("leaf-sprout-r05-{}pct.3mf", kit.percent))
-                                .save_file();
-                            match destination {
-                                Some(path) => {
-                                    let materials = review.plate_materials(&self.print_setup);
-                                    let saved = crate::plate_export::save(
-                                        &kit.path(BUILD_PLATE_NAME),
-                                        &path,
-                                        &materials,
-                                    )
-                                    .map_err(|error| {
-                                        format!("Could not save the plate: {error:#}")
-                                    });
-                                    self.status = Some(match saved {
-                                        Err(error) => Status::Error(error),
-                                        Ok(()) => match (&slicer, send) {
-                                            (Some(chosen), true) => {
-                                                match PrintSetup::open_in_slicer(chosen, &path) {
-                                                    Ok(()) => Status::Opened {
-                                                        path,
-                                                        slicer: chosen.label(),
-                                                    },
-                                                    Err(error) => Status::LaunchFailed {
-                                                        path,
-                                                        slicer: chosen.label(),
-                                                        error: error.to_string(),
-                                                    },
-                                                }
-                                            }
-                                            _ => Status::Saved(path),
-                                        },
-                                    });
-                                }
-                                None => {
-                                    self.status = Some(Status::Info("No file was saved.".into()))
-                                }
-                            }
-                        }
                     }
                 }
                 KitView::Instructions => {
@@ -681,7 +724,7 @@ impl LeafSprout {
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {
-                    ui.heading("Build and print");
+                    ui.label(RichText::new("Build and print").size(18.0).strong());
                     ui.label(
                         RichText::new(
                             "Five stages, in order. Click anywhere on a row to tick that stage.",
@@ -875,9 +918,9 @@ fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let hovered = response.hovered();
     let (fill, text, stroke) = if selected {
         (
-            ACCENT.gamma_multiply(0.16),
-            ACCENT,
-            egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.55)),
+            egui::Color32::from_rgb(52, 56, 65),
+            egui::Color32::from_gray(240),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(84, 90, 102)),
         )
     } else if hovered {
         (
@@ -980,11 +1023,6 @@ fn checklist_step(ui: &mut egui::Ui, step: u8, done: bool, title: &str, plain: &
                             .selectable(false),
                     );
                     ui.add(egui::Label::new(plain).selectable(false));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !done {
-                        ui.label(RichText::new("Tick").small().weak());
-                    }
                 });
             });
         });
