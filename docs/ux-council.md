@@ -232,6 +232,39 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 | C, familiar patterns and forgiving input (rounds 0-2, plateau; two Opus) | 2.7 | 8.1 | Opus #2 7.6 | 7.85 | 2026-12-01 | see git log "UX council Phase C" |
 | D, time, progress and the end (rounds 0-3 + regression fix; two Opus) | 4.2 | 7.8 | Opus #2 7.8 | 7.8 | 2026-12-01 | see git log "UX council Phase D" |
 
+## Final scorecard (2026-12-01, all four phases graded together on the final build)
+
+Panel: two Opus graders (`claude-opus-5-5 @high`), grade-all mode, 53 scenes (A01-A20, B01-B08, C01-C13, D01-D12), captures `d4/`, commit c1d816e.
+
+| Phase | Laws | Start | Opus 1 | Opus 2 | Mean | Weakest law: top gap |
+|---|---|---|---|---|---|---|
+| A, perception and layout | Aesthetic-Usability, Proximity, Von Restorff, Fitts | 4.95* | 6.8 | 7.5 | 7.2 | Proximity 6.0: (B08) the filament brand picker opens about 1100-1300 px from its Brands… button. |
+| B, decisions and memory | Cognitive Load, Hick, Miller, Serial Position, Tesler | 5.85 | 7.2 | 7.3 | 7.2 | Cognitive Load 6.5: (B07) printed-part tiles are labelled with internal codes (B001…). |
+| C, familiar patterns and forgiving input | Jakob, Postel | 2.7 | 7.5 | 7.6 | 7.5 | Jakob 7.0: (B03) the File menu lacks Export…, Settings…, Recent and Quit. |
+| D, time, progress and the end | Doherty, Goal-Gradient, Zeigarnik, Peak-End | 4.2 | 7.9 | 7.8 | 7.8 | Zeigarnik 7.5: (B04) the user's own models aren't listed in Saved models. |
+
+\* Phase A's start (4.95) was graded by Opus + GPT Sol before the panel changed to two Opus; it does not compare directly. B, C and D starts are this panel's round 0.
+
+| Phase | Law | Opus 1 | Opus 2 |
+|---|---|---|---|
+| A | Aesthetic-Usability | 6 | 7 |
+| A | Proximity | 6 | 6 |
+| A | Von Restorff | 8 | 8 |
+| A | Fitts | 7 | 7 |
+| B | Cognitive Load | 6 | 7 |
+| B | Hick | 8 | 8 |
+| B | Miller | 7 | 7 |
+| B | Serial Position | 7 | 7 |
+| B | Tesler | 8 | 8 |
+| C | Jakob | 7 | 7 |
+| C | Postel | 8 | 8 |
+| D | Doherty | 8 | 8 |
+| D | Goal-Gradient | 9 | 8 |
+| D | Zeigarnik | 8 | 7 |
+| D | Peak-End | 7 | 8 |
+
+Lowest: phases A and B (7.2). The next run starts with Phase A. Both graders named: the build-settings row clipped under Change… on every free-design screen; the brand picker far from its button; half-cut Edit buttons above More below; part codes on the part tiles; a thin File menu; errors repeated in three or four places.
+
 ## Phase A: locked (owner approved 2026-12-01)
 
 1. One amber main button per state. Free design: **Open picture…** (no picture) → **Set up a designer…** (picture, no designer) → **Build printable bricks** → **Export to folder…** (after a build; the build button becomes a plain "Rebuild from the picture"). Kit: Review the kit, Open build plate, Save 3MF…, Save print kit…. (`gui/design.rs`, `gui/report.rs`, `gui/leaf_sprout.rs`) [one obvious next step]
@@ -354,6 +387,13 @@ D8. A kit scale change is confirmed once its files are rewritten ("Scaled to 105
 
 ## Still open
 
+- (scorecard, S) Build-settings row clipped under Change… on every free-design screen (A01, A03, A04, A10, A14, A15): both graders, top gap of Phase A.
+- (scorecard, M) Filament brand picker opens at the top-left, far from Brands…; make it a popover or a centred dialog with Done (B08).
+- (scorecard, S) Edit buttons half-cut above the More below strip (A04, B07); ragged wraps in the Colours list.
+- (scorecard, M) Part tiles labelled B001…; plain words with the code on hover (B07).
+- (scorecard, S) File menu: add Recent, Export…, Settings… Ctrl+, Quit Ctrl+Q (B03); Settings missing on the kit tabs (A07).
+- (scorecard, S) A pasted file path doesn't name the work (C08); a 404 still offers Download (C07); guidance shown in error red (C09); drop cue omits PDF (C05).
+- (scorecard, M) The user's own models aren't in Saved models (B04); errors repeated in 3-4 places (D06, D10).
 - (D, M) The design's first step shows no live activity: the CLI designers report nothing until they finish. Stream their notes (Claude Code `stream-json`) into the conversation and the step line (D03).
 - (D, S) Time-left ranges are coarse; the export estimate leaves out the assembly guide; the status bar is stale during an export (D02, D08).
 - (D, S) A usage limit can't be queued ("Try again at 7:00 PM") (D06).
