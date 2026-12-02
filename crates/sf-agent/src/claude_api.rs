@@ -317,6 +317,7 @@ fn run_turn_inner(
     let mut designs = 0u32;
     let mut final_text = String::new();
     for _ in 0..(cfg.max_builds + MAX_DESIGNS + 3) {
+        crate::jobs::check()?;
         let body = json!({
             "model": cfg.model,
             "max_tokens": 16000,

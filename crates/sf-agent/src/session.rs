@@ -558,6 +558,11 @@ pub const PRINT_SETTINGS: &[&str] = &[
 
 impl ExportJob {
     pub fn run(&self, out: &Path) -> Result<Vec<PathBuf>> {
+        self.run_with_progress(out, &|_, _| {})
+    }
+
+    /// [`ExportJob::run`], reporting the print files as `(done, total)`.
+    pub fn run_with_progress(&self, out: &Path, progress: &(dyn Fn(usize, usize) + Sync)) -> Result<Vec<PathBuf>> {
         let model = &self.model;
         std::fs::create_dir_all(out)?;
         let cat = self.catalog.as_deref();
@@ -583,7 +588,7 @@ impl ExportJob {
         // from the exact part, and a brick that fell back to its plain shape is drawn plain.
         let mut shown = std::borrow::Cow::Borrowed(model);
         if printed && crate::custom::ENABLED {
-            let set = crate::custom::export_print_set(model, &self.palette, &out.join("print"), |_, _| {})?;
+            let set = crate::custom::export_print_set(model, &self.palette, &out.join("print"), progress)?;
             let supports: std::collections::HashMap<&str, bool> = set.rows.iter().map(|r| (r.id.as_str(), r.supports)).collect();
             let m = shown.to_mut();
             for p in &mut m.placements {

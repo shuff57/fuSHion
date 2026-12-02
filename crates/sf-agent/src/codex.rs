@@ -112,7 +112,8 @@ pub fn run_turn(session: &Session, fushion_exe: &Path, user_text: &str, preview_
         cmd.arg("-i").arg(session.source_png_path());
     }
     cmd.arg("--").arg(&prompt).current_dir(&session.dir).stdin(std::process::Stdio::null());
-    let out = cmd.output().context("running `codex` (is the Codex CLI installed and logged in?)")?;
+    let out = crate::jobs::run_stoppable(&mut cmd).context("running `codex` (is the Codex CLI installed and logged in?)")?;
+    crate::jobs::check()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     // The thread id, to continue the conversation next turn.
     for line in stdout.lines() {

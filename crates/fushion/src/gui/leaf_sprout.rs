@@ -30,6 +30,9 @@ pub(super) struct LeafSprout {
     started_at: Option<f64>,
     /// How long the last finished build actually took, once it is known.
     last_build_secs: Option<f64>,
+    /// A rebuild at a new scale: `Some(percent)` while it runs, then said once done.
+    rescaled: Option<u16>,
+    rescale_done: bool,
     /// The Build plate's save actions are pinned to the rail's bottom (only when
     /// the setup is too tall for the window), and how tall they were last frame.
     actions_pinned: bool,
@@ -51,6 +54,8 @@ impl Default for LeafSprout {
             checklist: AssemblyChecklist::default(),
             started_at: None,
             last_build_secs: None,
+            rescaled: None,
+            rescale_done: false,
             actions_pinned: false,
             actions_h: 0.0,
             codes_open: false,
@@ -187,6 +192,7 @@ impl LeafSprout {
             Ok(kit) => State::Built { kit },
             Err(error) => State::Failed(error),
         };
+        self.rescale_done = self.rescaled.is_some() && matches!(self.state, State::Built { .. });
     }
 
     pub fn design_selected(&self) -> bool {
@@ -234,8 +240,14 @@ impl LeafSprout {
                 );
             }
             State::Built { kit } => {
+                let saved = matches!(self.status, Some(Status::Saved(_) | Status::Opened { .. }));
+                let text = if self.rescale_done && !saved {
+                    format!("Print files ready at {}% · save again", kit.percent)
+                } else {
+                    "Print files ready".to_string()
+                };
                 ui.label(
-                    RichText::new("Print files ready")
+                    RichText::new(text)
                         .small()
                         .color(OK.gamma_multiply(0.85)),
                 )
@@ -410,6 +422,8 @@ impl LeafSprout {
     /// Called by the caller after the rail reports a rebuild, so the worker
     /// starts once the frame has finished laying out.
     pub fn restart(&mut self, ctx: &egui::Context, worker: &Worker) {
+        self.rescaled = Some(self.percent);
+        self.rescale_done = false;
         self.start(ctx, worker);
     }
 
@@ -435,16 +449,34 @@ impl LeafSprout {
             return;
         }
         let Some(review) = &self.review else { return };
-        // Save first (the main action), with the one thing to do before it; the
-        // optional slicer comes after, as a smaller line.
-        ui.label(
-            RichText::new("Print the two fit tests first: Instructions, step 1.")
-                .small()
-                .weak(),
-        );
-        ui.add_space(4.0);
+        // Once saved, the next step (testing the fit) is the one main button and Save
+        // stays in reach as "Save again…".
+        let saved = matches!(self.status, Some(Status::Saved(_) | Status::Opened { .. }));
+        if saved {
+            if ui
+                .add(wide(ui, primary_button("Next: test the fit (Instructions, step 1)")))
+                .clicked()
+            {
+                self.view = KitView::Instructions;
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(6.0);
+        } else {
+            // Save first (the main action), with the one thing to do before it; the
+            // optional slicer comes after, as a smaller line.
+            ui.label(
+                RichText::new("Print the two fit tests first: Instructions, step 1.")
+                    .small()
+                    .weak(),
+            );
+            ui.add_space(4.0);
+        }
         let slicer = self.print_setup.slicer();
-        let (send, export) = match &slicer {
+        let (send, export) = if saved {
+            let export = ui.add(wide(ui, egui::Button::new("Save again…"))).clicked();
+            (false, export)
+        } else {
+            match &slicer {
             Some(chosen) => {
                 let label = format!("Save & open in {}", chosen.label());
                 let send = ui.add(wide(ui, primary_button(&label))).clicked();
@@ -459,6 +491,7 @@ impl LeafSprout {
                     ui.add(wide(ui, primary_button("Save 3MF…"))).clicked();
                 (false, export)
             }
+        }
         };
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -478,10 +511,10 @@ impl LeafSprout {
         });
 
         if export || (send && slicer.is_some()) {
-            let destination = rfd::FileDialog::new()
-                .add_filter("3MF", &["3mf"])
-                .set_file_name(format!("leaf-sprout-r05-{}pct.3mf", kit.percent))
-                .save_file();
+            let destination = super::save_file_dialog(
+                rfd::FileDialog::new().add_filter("3MF", &["3mf"]),
+                &format!("leaf-sprout-r05-{}pct.3mf", kit.percent),
+            );
             match destination {
                 Some(path) => {
                     let materials = review.plate_materials(&self.print_setup);
@@ -574,6 +607,7 @@ impl LeafSprout {
                 });
                 if self.percent != before {
                     self.status = None;
+                    self.rescale_done = false;
                 }
             });
             ui.weak(format!(
@@ -581,6 +615,18 @@ impl LeafSprout {
                 PRINT_SIZE_MM[1] * f64::from(self.percent) / 100.0,
                 self.percent
             ));
+            // The new scale, confirmed once its files are rewritten.
+            if self.rescale_done
+                && matches!(&self.state, State::Built { kit, .. } if kit.percent == self.percent)
+                && !matches!(self.status, Some(Status::Saved(_) | Status::Opened { .. }))
+            {
+                super::done_label(
+                    ui,
+                    RichText::new(format!("Scaled to {}%: files rewritten. Save the 3MF again to use it.", self.percent))
+                        .small()
+                        .color(OK),
+                );
+            }
             if self.view == KitView::BuildPlate {
                 let scale = match &self.state {
                     State::Built { kit, .. } => kit.percent,
@@ -589,7 +635,11 @@ impl LeafSprout {
                 let bed = u32::from(BUILD_PLATE_MM) * u32::from(scale) / 100;
                 // Says what the number above means for the file, in words that
                 // cannot be read as "do not change the scale in this app".
-                ui.weak("The saved 3MF is already this size.");
+                if building {
+                    ui.weak(format!("Writing the print files at {}%…", self.percent));
+                } else {
+                    ui.weak("The 3MF you save is this size.");
+                }
                 ui.weak(format!("Bed: {bed} × {bed} mm or larger."));
             }
             if self.percent != 100 {
@@ -610,8 +660,9 @@ impl LeafSprout {
             });
             ui.label(
                 RichText::new(format!(
-                    "Writing the build plate, model file and fit tests at {}% on this computer. \
-                     The other tabs stay usable while it finishes.",
+                    "Writing the build plate, model file and fit tests at {}% on this computer; \
+                     usually under a minute. Scale is paused until it finishes; the other tabs \
+                     stay usable.",
                     self.percent
                 ))
                 .small()
@@ -981,10 +1032,10 @@ fn fit_test_button(
 ) -> bool {
     let response = ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, 32.0)));
     if response.clicked() {
-        match rfd::FileDialog::new()
-            .add_filter(ext, &[ext])
-            .set_file_name(format!("{filename}-{}pct.{ext}", kit.percent))
-            .save_file()
+        match super::save_file_dialog(
+            rfd::FileDialog::new().add_filter(ext, &[ext]),
+            &format!("{filename}-{}pct.{ext}", kit.percent),
+        )
         {
             Some(destination) => {
                 *status = Some(match save_file(&kit.path(entry), &destination) {
@@ -1014,10 +1065,10 @@ fn export_button(
     if !ui.add(wide(ui, button)).clicked() {
         return;
     }
-    match rfd::FileDialog::new()
-        .add_filter(ext, &[ext])
-        .set_file_name(format!("{filename}-{}pct.{ext}", kit.percent))
-        .save_file()
+    match super::save_file_dialog(
+        rfd::FileDialog::new().add_filter(ext, &[ext]),
+        &format!("{filename}-{}pct.{ext}", kit.percent),
+    )
     {
         Some(destination) => {
             *status = Some(match save_file(&kit.path(entry), &destination) {
@@ -1230,10 +1281,15 @@ fn saved_card(
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Saved {name}")).strong().color(OK));
-            ui.label(RichText::new(folder.display().to_string()).small().weak())
+            // Where it went, by name; the full path on hover and in Copy path.
+            let place = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| folder.display().to_string());
+            super::done_label(ui, RichText::new(format!("Saved {name}")).strong().color(OK));
+            ui.label(RichText::new(format!("in {place}, on this computer")).small())
                 .on_hover_text(path.display().to_string());
-            ui.label(RichText::new("On this computer — nothing is uploaded.").small().weak());
+
             if let Some(slicer) = opened_in {
                 ui.label(
                     RichText::new(format!("Opened in {slicer}"))
@@ -1254,12 +1310,12 @@ fn saved_card(
                 );
             }
             ui.horizontal(|ui| {
-                if ui.small_button("Show in folder").clicked()
+                if ui.add(egui::Button::new("Show in folder").min_size(egui::vec2(0.0, 32.0))).clicked()
                     && let Err(error) = reveal_in_folder(path)
                 {
                     ui.colored_label(ERROR, format!("Could not open the folder: {error}"));
                 }
-                if ui.small_button("Copy path").clicked() {
+                if ui.add(egui::Button::new("Copy path").min_size(egui::vec2(0.0, 32.0))).clicked() {
                     ui.ctx().copy_text(path.display().to_string());
                 }
             });

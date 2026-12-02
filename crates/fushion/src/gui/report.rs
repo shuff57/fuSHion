@@ -322,9 +322,70 @@ impl App {
         let Some(s) = &self.session else { return };
         ui.label(RichText::new("Report").size(16.0).strong());
         let Some(r) = &s.report else {
-            ui.label(RichText::new("Nothing built yet. Open a picture and build it.").weak());
+            let paused = self.job_end.as_ref().filter(|e| e.blocked).map(|_| "Designer paused: see the note on the left.".to_string());
+            let text = if self.busy.is_some() {
+                "Designing… the report appears here when the designer finishes."
+            } else if let Some(p) = paused.as_deref() {
+                p
+            } else if s.image.is_some() {
+                "This picture isn't built yet. Press Build printable bricks."
+            } else {
+                "Nothing built yet. Open a picture and build it."
+            };
+            ui.label(RichText::new(text).weak());
+            // Earlier work stays one click away: a card for the last built model.
+            if self.busy.is_none()
+                && let Some((dir, title, age)) = super::last_built(Some(&s.dir))
+            {
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .stroke(egui::Stroke::new(1.0, Color32::from_gray(70)))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Your last build (a different model)").small().weak());
+                        let parts = super::model_parts(&dir).map(|n| format!(" · {n} parts")).unwrap_or_default();
+                        ui.label(RichText::new(format!("{title}{parts} · built {age}")).strong());
+                        // What is left on it, as a visible tag.
+                        let exported = dir.join(super::EXPORTED_FILE).exists();
+                        egui::Frame::new()
+                            .fill(Color32::from_gray(48))
+                            .stroke(egui::Stroke::new(1.0, Color32::from_gray(110)))
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(if exported { "Exported" } else { "Not exported yet" }).color(Color32::from_gray(225)));
+                            });
+                        if ui
+                            .add(egui::Button::new(format!("Open the built {title}")).min_size(egui::vec2(ui.available_width(), 32.0)))
+                            .clicked()
+                        {
+                            self.pending_open = Some(dir);
+                        }
+                    });
+            }
             return;
         };
+        // The finish, said plainly: built, and what comes next.
+        if self.busy.is_none() && let Some(m) = &s.model {
+            let title = if m.title.is_empty() { "The model".to_string() } else { m.title.clone() };
+            super::done_label(ui, RichText::new(format!("{title} is built: {} parts", m.placements.len())).strong().color(OK));
+            // The line follows the export: running, failed, done, or still to do.
+            let short = |p: &std::path::Path| super::short_path(p);
+            let next = if self.export_task.is_some() {
+                format!("Exporting to {}: progress at the bottom of this column.", self.export_dir.as_deref().map(short).unwrap_or_default())
+            } else if matches!(self.export_end, Some(Err(_))) {
+                "The export didn't finish: choose another folder at the bottom of this column.".to_string()
+            } else if let Ok(dir) = std::fs::read_to_string(s.dir.join(super::EXPORTED_FILE)) {
+                format!("Exported to {}.", short(std::path::Path::new(dir.trim())))
+            } else {
+                "Next: Export to folder… at the bottom of this column.".to_string()
+            };
+            ui.label(RichText::new(next).small().weak());
+            ui.add_space(4.0);
+        }
         // Report rows are read, not clicked: keep them compact.
         ui.spacing_mut().interact_size.y = 20.0;
         let palette = &s.palette;
@@ -440,13 +501,23 @@ impl App {
             let done = task.lock().ok().and_then(|mut g| g.take());
             if let Some(result) = done {
                 self.export_task = None;
+                let dir = self.export_dir.clone().unwrap_or_default();
                 match result {
                     Ok(paths) => {
                         let n = paths.len();
                         self.exported = paths;
-                        self.set_status(format!("Exported {n} files"), false);
+                        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.set_status(format!("Exported to {name}"), false);
+                        if let Some(s) = &self.session {
+                            let _ = std::fs::write(s.dir.join(super::EXPORTED_FILE), dir.display().to_string());
+                        }
+                        self.export_end = Some(Ok((dir, n)));
                     }
-                    Err(e) => self.set_status(format!("Export failed: {e}"), true),
+                    Err(e) => {
+                        let p = super::plain::export_error(&e, &dir);
+                        self.set_status(p.message.clone(), !p.calm);
+                        self.export_end = Some(Err(p));
+                    }
                 }
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
@@ -469,9 +540,101 @@ impl App {
             ui.label(RichText::new("Build a model to export it.").small().weak());
             return;
         }
-        let label = if busy { "Exporting…" } else { "Export to folder…" };
-        // Once a model exists, exporting it is the next step: the one amber button.
-        let button = if can_export {
+        let now = ui.input(|i| i.time);
+        // A running export: what it is doing, counted, with the time so far and Stop.
+        if busy {
+            let (d, t) = self.export_counts();
+            let secs = (now - self.export_started).max(0.0) as u64;
+            let name = self.export_dir.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.add(egui::Label::new(RichText::new(format!("Exporting to {name} · {}:{:02}", secs / 60, secs % 60)).strong()).wrap())
+                    .on_hover_text(self.export_dir.as_deref().map(super::short_path).unwrap_or_default());
+            });
+            // The three outputs, each with its own state.
+            if t > 0 {
+                super::done_label(ui, RichText::new("3D model and parts list").color(OK));
+                ui.label(format!("Print files: {d} of {t} parts"));
+                ui.add(egui::ProgressBar::new(d as f32 / t as f32).desired_height(8.0));
+                ui.label(RichText::new("Assembly guide: next").weak());
+            } else {
+                ui.label("3D model and parts list: writing…");
+                ui.label(RichText::new("Print files: waiting · Assembly guide: waiting").weak());
+            }
+            // A time-left range from this export's own pace, once a few parts are done.
+            let left = if d >= 3 && t > d {
+                let rest = (t - d) as f64 * secs as f64 / d as f64;
+                let lo = ((rest * 0.8) / 60.0).ceil().max(1.0) as u64;
+                let hi = ((rest * 1.3) / 60.0).ceil().max(lo as f64 + 1.0) as u64;
+                format!("About {lo} to {hi} minutes left. You can keep using the app.")
+            } else {
+                "Usually 5 to 20 minutes for a printed model. You can keep using the app.".to_string()
+            };
+            ui.label(RichText::new(left).small().weak());
+            if ui.add(egui::Button::new("Stop").min_size(egui::vec2(72.0, 32.0))).clicked() {
+                sf_agent::jobs::stop_export();
+            }
+            return;
+        }
+        // How the last export ended: done (where, by name) with one next step, or a
+        // plain error with its fix.
+        let mut pick_again = false;
+        let mut finished = false;
+        match self.export_end.clone() {
+            Some(Ok((dir, n))) => {
+                finished = true;
+                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                super::done_label(ui, RichText::new(format!("Exported to {}", super::short_path(&dir))).strong().color(OK))
+                    .on_hover_text(dir.display().to_string());
+                let _ = &name;
+                ui.label(RichText::new(format!("{n} files: the print files, the parts list and the 3D model.")).small().weak());
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Open the folder").strong().color(Color32::from_rgb(25, 20, 12)))
+                            .fill(ACCENT)
+                            .left_text("")
+                            .right_text("")
+                            .min_size(egui::vec2(ui.available_width(), 34.0)),
+                    )
+                    .clicked()
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                }
+            }
+            Some(Err(p)) => {
+                ui.label(RichText::new(&p.message).color(if p.calm { Color32::from_gray(205) } else { ERROR }));
+                if p.fixes.contains(&super::plain::Fix::ChooseFolder) {
+                    pick_again = ui
+                        .add(
+                            egui::Button::new(RichText::new("Choose another folder…").strong().color(Color32::from_rgb(25, 20, 12)))
+                                .fill(ACCENT)
+                                .left_text("")
+                                .right_text("")
+                                .min_size(egui::vec2(ui.available_width(), 34.0)),
+                        )
+                        .clicked();
+                    finished = true;
+                }
+                if let Some(raw) = &p.details {
+                    egui::CollapsingHeader::new(RichText::new("Details").small()).id_salt("export-details").show(ui, |ui| {
+                        ui.label(RichText::new(raw).small().monospace().weak());
+                    });
+                }
+            }
+            None => {}
+        }
+        // After a failed export, "Choose another folder…" is the one way on: no second
+        // button that would retry the same folder.
+        if matches!(self.export_end, Some(Err(_))) && finished {
+            if pick_again && let Some(dir) = super::pick_folder_dialog() {
+                self.start_export(ui, dir, now);
+            }
+            return;
+        }
+        let label = if finished { "Export again…" } else { "Export to folder…" };
+        // Once a model exists, exporting it is the next step: the one amber button
+        // (after an export, the finish's own next step is).
+        let button = if can_export && !finished {
             egui::Button::new(RichText::new(label).strong().color(Color32::from_rgb(25, 20, 12))).fill(ACCENT)
         } else {
             egui::Button::new(label)
@@ -557,14 +720,37 @@ impl App {
                 self.export_review = None;
             }
         }
-        if confirmed && let Some(dir) = rfd::FileDialog::new().pick_folder() {
+        if (confirmed || pick_again) && let Some(dir) = super::pick_folder_dialog() {
+            self.start_export(ui, dir, now);
+        }
+    }
+
+    /// Run the export into `dir` on another thread, counting its print files.
+    fn start_export(&mut self, ui: &egui::Ui, dir: std::path::PathBuf, now: f64) {
+        let Some(s) = &self.session else { return };
+        {
             match s.export_job() {
                 Ok(job) => {
+                    use std::sync::atomic::Ordering;
                     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
                     let out = slot.clone();
                     let ctx = ui.ctx().clone();
+                    let progress = self.export_progress.clone();
+                    progress.0.store(0, Ordering::Relaxed);
+                    progress.1.store(0, Ordering::Relaxed);
+                    sf_agent::jobs::begin_export();
+                    self.export_dir = Some(dir.clone());
+                    self.export_started = now;
+                    self.export_end = None;
                     std::thread::spawn(move || {
-                        let r = job.run(&dir).map_err(|e| format!("{e:#}"));
+                        let ctx2 = ctx.clone();
+                        let r = job
+                            .run_with_progress(&dir, &|d, t| {
+                                progress.0.store(d, Ordering::Relaxed);
+                                progress.1.store(t, Ordering::Relaxed);
+                                ctx2.request_repaint();
+                            })
+                            .map_err(|e| format!("{e:#}"));
                         if let Ok(mut g) = out.lock() {
                             *g = Some(r);
                         }
@@ -574,9 +760,6 @@ impl App {
                 }
                 Err(e) => self.set_status(format!("Export failed: {e:#}"), true),
             }
-        }
-        for p in &self.exported {
-            ui.label(RichText::new(p.display().to_string()).small().monospace().weak());
         }
     }
 }

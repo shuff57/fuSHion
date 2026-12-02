@@ -336,7 +336,7 @@ impl App {
             ui.painter().text(
                 viewer_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No model yet",
+                if self.busy.is_some() { "Designing your model…" } else { "No model yet" },
                 egui::FontId::proportional(16.0),
                 Color32::from_gray(110),
             );

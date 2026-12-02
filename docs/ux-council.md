@@ -230,6 +230,7 @@ A new panel and a new scene set: these scores do not compare with the DeepSeek r
 | A, extra rounds 3-6 (20 scenes, both sizes) | 6.0 | 7.3 (r6) | Opus #2 7.2 (r6) | 7.25 | 2026-12-01 | see git log "UX council Phase A, rounds 3-6" |
 | B, decisions and memory (rounds 0-2, plateau; two Opus) | 5.85 | 6.6 | Opus #2 6.6 | 6.6 | 2026-12-01 | see git log "UX council Phase B" |
 | C, familiar patterns and forgiving input (rounds 0-2, plateau; two Opus) | 2.7 | 8.1 | Opus #2 7.6 | 7.85 | 2026-12-01 | see git log "UX council Phase C" |
+| D, time, progress and the end (rounds 0-3 + regression fix; two Opus) | 4.2 | 7.8 | Opus #2 7.8 | 7.8 | 2026-12-01 | see git log "UX council Phase D" |
 
 ## Phase A: locked (owner approved 2026-12-01)
 
@@ -290,6 +291,19 @@ C5. Standard keys: Esc or × closes a dialog; Ctrl+N starts a new session (the o
 C6. Drop cue: a full-window "Drop to open this picture" with the file types, and the drop area's border lit in neutral. [Jakob: you can see where files go]
 C7. File (was Session) and Saved models carry a drawn down chevron; the menu is named File (owner decision). [Jakob: menus look like menus]
 
+## Phase D: locked (owner approved 2026-12-01: "Fix round 3's regressions, then lock")
+
+Rounds: 4.2 → 6.95 → 7.8 → 7.5 (round 3 regressed) → 7.8 after the regression fix (two Opus graders; all three fix rounds used). Scenes D01-D12 with A03, A04, A05, A08, A11. Captures: `d4/` (`shots/44ffb735`).
+
+D1. The design job's card: its three steps (done ones checked, the current one spinning with "Now", the rest hollow circles), the time so far, a time-left range that shrinks and says "taking longer than usual" after 10 minutes, and Stop (Esc too). The build button gives way to it while it runs (`job_card`). [Doherty: a long job never looks frozen and can be stopped]
+D2. A stop is calm ("Stopped. Your picture is kept; press Build printable bricks when you're ready.") and real: it ends the designer process or the print-file workers (`sf_agent::jobs`). [Peak-End: a stop reads calm, not as a failure]
+D3. A top-bar chip on every screen names the running job, its step and time ("Owl · designing, step 1 of 3 · 1:42"), spinner inside, a chevron, and goes back to it (`job_chip`). [Doherty: a job's state shows from anywhere]
+D4. Export progress: its three outputs each with a state, "N of M parts", a time-left range from its own pace, and Stop; the report's next-step line follows the export (running, failed, done). [Goal-Gradient: progress counted as done]
+D5. Finishes: "Owl is built: N parts in m:ss. Next: export it."; "Exported to ~/Documents/Owl" with one amber "Open the folder"; the kit's save "Saved … in Documents" with one amber "Next: test the fit (Instructions, step 1)" and a plain "Save again…". Check marks are drawn (`done_label`). [Peak-End: one clear finish, one next step]
+D6. Errors in plain words (`gui/plain.rs`): one sentence and its fix, the raw text under Details. A usage limit is calm, said once, says when the designer is free again, makes "Choose another designer…" the amber step and offers no retry that cannot work. A read-only folder gets "Choose another folder…" as the only way on. [Peak-End: no raw technical text at the end]
+D7. Unfinished work: a restart picks up the last session ("Picked up where you left off…"); unbuilt work is named from its picture ("Owl · picture not built yet"); a "Your last build" card shows that model's parts, age and export state with an Open button. [Zeigarnik: unfinished work is easy to find and resume]
+D8. A kit scale change is confirmed once its files are rewritten ("Scaled to 105%: files rewritten. Save the 3MF again to use it."), the top bar says "save again" until it is saved, and nothing claims a saved size while files are still being written. [Doherty: every press shows a result]
+
 ## Scenes
 
 | ID | Screen and state | How it is reached |
@@ -321,6 +335,16 @@ C7. File (was Session) and Saved models carry a drawn down chevron; the menu is 
 | C10-C11 | Settings › Claude API: an OpenAI key; an Anthropic-shaped key with label, quotes and a line break; pasted, Save key | fake keys, Ctrl+V into the field |
 | C12 | Settings open, then Esc | |
 | C13 | Owl built, then Ctrl+N | |
+| D01-D03 | Owl picture, Build pressed, 3 s / 30 s / 95 s into the design | `owlslow`: a stand-in `claude` that sleeps |
+| D04 | Same job at 100 s, Saved models › Leaf Sprout opened | |
+| D05 | Same, Esc pressed at 20 s | |
+| D06 | The designer stops at its usage limit | `owlfail`: a stand-in `claude` that answers with a usage-limit error after 4 s |
+| D07 | Kit Instructions, stages 1 and 2 ticked | `seeded2` |
+| D08 | Owl export to ~/Documents/Owl, 45 s in | `FUSHION_SHOT_SAVE_DIR` stands in for the folder dialog |
+| D09 | Kit Build plate, Save 3MF… to ~/Documents | same hook |
+| D10 | Owl export to a read-only folder | same hook, `home/USB` mode 555 |
+| D11 | App started with no session named; last session an unbuilt owl picture, an older built owl | `reopen` |
+| D12 | Kit Build plate, scale + then Apply scale, 2 s later | |
 
 ## Choices already decided (don't reopen as new findings)
 
@@ -330,6 +354,13 @@ C7. File (was Session) and Saved models carry a drawn down chevron; the menu is 
 
 ## Still open
 
+- (D, M) The design's first step shows no live activity: the CLI designers report nothing until they finish. Stream their notes (Claude Code `stream-json`) into the conversation and the step line (D03).
+- (D, S) Time-left ranges are coarse; the export estimate leaves out the assembly guide; the status bar is stale during an export (D02, D08).
+- (D, S) A usage limit can't be queued ("Try again at 7:00 PM") (D06).
+- (D, S) The last-build card still calls both models "Owl"; its tag looks like a button; name the button "Open and export the built Owl" (D11).
+- (D, S) The kit can't be marked finished; Reset sits on the Next line; Save print kit… doesn't show a saved state (D07).
+- (D, S) After a rescale, say which saved 3MF is which size (D12); name the folder, not the device, in a save error and say it once (D10).
+- (product, L) Exporting the owl's printed parts takes over 10 minutes at 10 cores and wrote no print file in 10 minutes (CLI `fushion export`); not a layout issue. The UI now counts and can stop it.
 - (C, S) HEIC message is five lines with shell commands; one line plus a "Copy install command" button (C02).
 - (C, S) A failed link isn't shown for editing; "Download the picture" reads as the action that just failed; status bar blank (C07).
 - (C, S) The title stays "Untitled" after a picture opens; take the file name (C01).
@@ -364,4 +395,5 @@ C7. File (was Session) and Saved models carry a drawn down chevron; the menu is 
 
 - Captures: `ux-captures/council-2026-12-01/` (`app.sh` helpers, `round.sh <out>` captures every scene). Xvfb at a fixed size, scratch HOME/XDG dirs, `PATH=/usr/local/bin:/usr/bin:/bin`, one app at a time.
 - Keyboard under Xvfb: `start` gives the window X focus once (`xdotool windowfocus`) after it loads; keys then reach winit. `FUSHION_DEBUG_INPUT=1` logs egui input events to stderr. The capture unsets `DBUS_SESSION_BUS_ADDRESS` so no file chooser can open on the real desktop.
+- Phase D seeds (`app.sh`): `owlslow` and `owlfail` put a stand-in `claude` on PATH (no real service is called); `seeded2` ticks checklist stages 1-2; `reopen` starts the app with no session named over two seeded sessions. `FUSHION_SHOT_SAVE_DIR` makes save and folder dialogs return that folder.
 - Panel prompts are made with `fill_critic.py --reply` for both members; replies are written into `panel/<member>-<phase>-r<N>.jsonl` by the builder.

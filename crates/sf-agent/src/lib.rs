@@ -15,6 +15,7 @@ pub mod codex;
 pub mod custom;
 pub mod details;
 pub mod filaments;
+pub mod jobs;
 pub mod picture_colours;
 pub mod session;
 

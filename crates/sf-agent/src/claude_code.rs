@@ -101,7 +101,8 @@ pub fn run_turn(session: &Session, fushion_exe: &Path, user_text: &str, preview_
     }
     // `--` ends the options, so a prompt starting with `-` stays a prompt.
     cmd.arg("--").arg(&prompt);
-    let out = cmd.output().context("running `claude` (is Claude Code installed and logged in?)")?;
+    let out = crate::jobs::run_stoppable(&mut cmd).context("running `claude` (is Claude Code installed and logged in?)")?;
+    crate::jobs::check()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed: Result<Value> = serde_json::from_str(stdout.trim()).with_context(|| {
         format!("Claude Code returned unexpected output: {}{}", stdout.chars().take(400).collect::<String>(), String::from_utf8_lossy(&out.stderr))

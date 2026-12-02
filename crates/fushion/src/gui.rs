@@ -11,6 +11,7 @@ mod design;
 mod edit;
 mod filaments;
 mod intake;
+mod plain;
 mod gpu;
 mod kit_review;
 mod leaf_sprout;
@@ -214,6 +215,18 @@ pub struct App {
     picture_error: Option<String>,
     picture_link: Option<String>,
     picture_words: Option<String>,
+    /// How the last designer job ended, in plain words (shown under the build button).
+    job_end: Option<plain::Plain>,
+    /// The export: progress (done, total) of the print files, when it started, where to.
+    export_progress: Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>,
+    export_started: f64,
+    export_dir: Option<PathBuf>,
+    /// How the last export ended: the folder and file count, or a plain error.
+    export_end: Option<Result<(PathBuf, usize), plain::Plain>>,
+    /// A session to open on the next frame (the report's "Last build" link).
+    pending_open: Option<PathBuf>,
+    /// Opened the last session at startup (no session named on the command line).
+    resumed: bool,
     /// A picture being downloaded from a pasted link.
     download: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
 
@@ -294,6 +307,43 @@ fn recent_sessions() -> Vec<(PathBuf, SystemTime)> {
     v
 }
 
+/// Where the model was last exported (written when an export finishes).
+const EXPORTED_FILE: &str = "exported.txt";
+
+/// The picture's file name, kept in the session to name unbuilt work.
+const PICTURE_NAME_FILE: &str = "picture-name.txt";
+
+/// The folder a "choose a folder" dialog returns. `FUSHION_SHOT_SAVE_DIR` stands in
+/// for the system dialog in captures.
+pub(crate) fn pick_folder_dialog() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("FUSHION_SHOT_SAVE_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    rfd::FileDialog::new().pick_folder()
+}
+
+/// The file a save dialog returns (`name` is the suggested file name).
+/// `FUSHION_SHOT_SAVE_DIR` stands in for the system dialog in captures.
+pub(crate) fn save_file_dialog(dialog: rfd::FileDialog, name: &str) -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("FUSHION_SHOT_SAVE_DIR") {
+        return Some(PathBuf::from(d).join(name));
+    }
+    dialog.set_file_name(name).save_file()
+}
+
+/// A label with a drawn check mark before it (the font has no check glyph).
+pub(crate) fn done_label(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        let s = egui::Stroke::new(2.0, OK);
+        let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
+        ui.painter().line_segment([p(3.0, 8.5), p(6.5, 12.0)], s);
+        ui.painter().line_segment([p(6.5, 12.0), p(13.0, 4.0)], s);
+        ui.add(egui::Label::new(text).wrap())
+    })
+    .inner
+}
+
 /// A small down chevron at the right of a menu button: it opens a list.
 fn menu_chevron(ui: &egui::Ui, rect: egui::Rect) {
     let c = egui::pos2(rect.right() - 14.0, rect.center().y + 1.0);
@@ -315,6 +365,35 @@ fn new_session_dir() -> PathBuf {
         n += 1;
     }
     dir
+}
+
+/// A folder as people say it: `~/Documents/Owl` rather than the full home path.
+pub(crate) fn short_path(p: &Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from).and_then(|h| p.strip_prefix(&h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// How many parts the model saved in `dir` has.
+fn model_parts(dir: &Path) -> Option<usize> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("model.json")).ok()?).ok()?;
+    v["placements"].as_array().map(Vec::len)
+}
+
+/// The most recent other session with a built model: its folder, title and age.
+fn last_built(except: Option<&Path>) -> Option<(PathBuf, String, String)> {
+    recent_sessions().into_iter().find_map(|(p, t)| {
+        if Some(p.as_path()) == except {
+            return None;
+        }
+        let title = std::fs::read_to_string(p.join("model.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["title"].as_str().map(String::from))
+            .filter(|t| !t.is_empty())?;
+        Some((p, title, ago(t)))
+    })
 }
 
 fn ago(t: SystemTime) -> String {
@@ -397,6 +476,13 @@ impl App {
             picture_link: None,
             picture_words: None,
             download: None,
+            job_end: None,
+            export_progress: Arc::new((std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0))),
+            export_started: 0.0,
+            export_dir: None,
+            export_end: None,
+            resumed: false,
+            pending_open: None,
             thumbs: Default::default(),
             thumbs_for: None,
             model_mtime: None,
@@ -426,11 +512,21 @@ impl App {
         if app.api_status.is_err() {
             app.backend = Backend::ClaudeCode;
         }
+        // No session named: pick up the last one where it was left.
+        app.resumed = opts.session.is_none();
         let dir = opts
             .session
             .or_else(|| recent_sessions().into_iter().next().map(|(p, _)| p))
             .unwrap_or_else(new_session_dir);
         app.open_session(ctx, &dir);
+        if std::mem::take(&mut app.resumed) && let Some(s) = &app.session {
+            let msg = match (&s.model, &s.image) {
+                (Some(m), _) => format!("Picked up where you left off: {}", m.title),
+                (None, Some(_)) => "Picked up where you left off: your picture isn't built yet".to_string(),
+                (None, None) => "Opened a new session".to_string(),
+            };
+            app.set_status(msg, false);
+        }
         app.apply_debug_env();
         app
     }
@@ -523,6 +619,8 @@ impl App {
                 self.undo.clear();
                 self.exported.clear();
                 self.export_review = None;
+                self.export_end = None;
+                self.job_end = None;
                 self.step_mode = false;
                 self.step = 0;
                 self.playing = false;
@@ -635,6 +733,16 @@ impl App {
         {
             Ok(()) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // The picture names the work until the designer gives it a title.
+                if let Some(s) = &self.session
+                    && let Some(stem) = path.file_stem().map(|n| n.to_string_lossy().into_owned())
+                {
+                    let mut name = stem.replace(['_', '-'], " ");
+                    if let Some(c) = name.get(0..1) {
+                        name = c.to_uppercase() + &name[1..];
+                    }
+                    let _ = std::fs::write(s.dir.join(PICTURE_NAME_FILE), name);
+                }
                 let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
                 let msg = match intake::pdf_pages(path).filter(|_| pdf) {
                     Some(n) if n > 1 => format!("Opened page 1 of {name} ({n} pages)"),
@@ -743,6 +851,9 @@ impl App {
             s.set_image_rgba(img).map_err(|e| clip::NotPicture::from(format!("{e:#}")))
         }) {
             Ok(()) => {
+                if let Some(s) = &self.session {
+                    let _ = std::fs::remove_file(s.dir.join(PICTURE_NAME_FILE));
+                }
                 self.source_uploaded(ctx, "Picture pasted from the clipboard");
             }
             // A link straight to a picture file is fetched at once.
@@ -883,6 +994,7 @@ impl App {
                 worker::Msg::LeafSproutKitBuilt(result) => self.leaf_sprout.finish(result, now),
                 worker::Msg::Finished(r) => {
                     let backend = self.busy.map(|b| b.0);
+                    let took = self.busy.map(|b| (now - b.1).max(0.0) as u64);
                     self.load_preview_texture(ctx);
                     self.busy = None;
                     match r {
@@ -894,14 +1006,32 @@ impl App {
                                     text,
                                 });
                             }
-                            self.set_status("Claude finished", false);
+                            // The finish, said plainly (with how long it took).
+                            self.poll_files(ctx, now, true);
+                            let built = self.model().map(|m| (m.title.clone(), m.placements.len()));
+                            let t = took.map(|s| format!(" in {}:{:02}", s / 60, s % 60)).unwrap_or_default();
+                            let msg = match built {
+                                Some((title, n)) => format!("{} is built: {n} parts{t}. Next: export it.", if title.is_empty() { "The model".into() } else { title }),
+                                None => format!("The designer finished{t}."),
+                            };
+                            self.chat.push(ChatLine { kind: ChatKind::Progress, text: msg.clone() });
+                            self.set_status(msg, false);
                         }
                         Err(e) => {
+                            let who = match backend {
+                                Some(Backend::Api) => "The Claude API",
+                                Some(Backend::Codex) => "Codex",
+                                _ => "Claude Code",
+                            };
+                            let p = plain::designer_error(&e, who);
+                            // The full sentence shows once, under the build button; the
+                            // conversation and status bar get the short form.
                             self.chat.push(ChatLine {
-                                kind: ChatKind::Error,
-                                text: e.clone(),
+                                kind: if p.calm || p.blocked { ChatKind::Progress } else { ChatKind::Error },
+                                text: p.short.clone(),
                             });
-                            self.set_status(e, true);
+                            self.set_status(p.short.clone(), !(p.calm || p.blocked));
+                            self.job_end = Some(p);
                         }
                     }
                     self.poll_files(ctx, now, true);
@@ -942,6 +1072,8 @@ impl App {
             resources: self.res.clone(),
         };
         self.busy = Some((self.backend, now));
+        self.job_end = None;
+        sf_agent::jobs::begin();
         self.selected = None;
         self.tool = Tool::Select;
         self.worker.start_turn(req, ctx.clone());
@@ -1052,6 +1184,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
         egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
@@ -1128,10 +1261,13 @@ impl App {
                             .unwrap_or_default();
                         let _ = name;
                         if !self.leaf_sprout.open {
-                            let title = s.model.as_ref().map(|m| m.title.as_str())
-                                .filter(|title| !title.is_empty()).unwrap_or("Untitled");
+                            let title = self.work_title();
                             ui.separator();
                             ui.label(RichText::new(title).strong().size(15.0));
+                            // Unfinished work says so.
+                            if s.model.is_none() && s.image.is_some() && self.busy.is_none() {
+                                ui.label(RichText::new("· picture not built yet").weak());
+                            }
                         }
                     }
                     // A kit's title, tabs and progress share this one bar, so every
@@ -1143,12 +1279,88 @@ impl App {
                         ui.add_space(4.0);
                         self.leaf_sprout.tabs(ui);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.job_chip(ui, now);
                             self.leaf_sprout.task_chip(ui);
                             self.leaf_sprout.progress_chip(ui);
+                        });
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.job_chip(ui, now);
                         });
                     }
                 });
             });
+    }
+
+    /// A running design or export, seen from every screen: its state and time, and a
+    /// click goes back to it. A design that ended badly while elsewhere "needs a look".
+    fn job_chip(&mut self, ui: &mut egui::Ui, now: f64) {
+        let text = if let Some((_, t0)) = self.busy {
+            let secs = (now - t0).max(0.0);
+            let s = secs as u64;
+            Some(format!("{} · designing, step {} of 3 · {}:{:02}", self.work_title(), self.design_step(secs), s / 60, s % 60))
+        } else if self.export_task.is_some() {
+            let (d, t) = self.export_counts();
+            Some(if t > 0 { format!("{} · exporting, {d} of {t} parts", self.work_title()) } else { format!("{} · exporting…", self.work_title()) })
+        } else if self.leaf_sprout.open && self.job_end.as_ref().is_some_and(|e| !e.calm) {
+            Some(format!("{} · needs a look", self.work_title()))
+        } else {
+            None
+        };
+        let Some(text) = text else { return };
+        let running = self.busy.is_some() || self.export_task.is_some();
+        let lead = if running { "      " } else { "" };
+        let r = ui
+            .add(egui::Button::new(RichText::new(format!("{lead}{text}      ")).color(Color32::from_gray(235))).min_size(egui::vec2(0.0, 32.0)))
+            .on_hover_text("Go back to it");
+        if running {
+            let at = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 16.0, r.rect.center().y), egui::vec2(14.0, 14.0));
+            ui.put(at, egui::Spinner::new().size(14.0));
+        }
+        // A right chevron: the chip is a way back to the job.
+        let c = egui::pos2(r.rect.right() - 14.0, r.rect.center().y);
+        let st = egui::Stroke::new(1.5, Color32::from_gray(200));
+        ui.painter().line_segment([c + egui::vec2(-2.5, -4.0), c + egui::vec2(1.5, 0.0)], st);
+        ui.painter().line_segment([c + egui::vec2(1.5, 0.0), c + egui::vec2(-2.5, 4.0)], st);
+        // Kept apart from the kit's own status beside it.
+        if self.leaf_sprout.open {
+            ui.separator();
+        }
+        if r.clicked() {
+            self.leaf_sprout.open = false;
+        }
+    }
+
+    /// The name to show for the open work: the model's title, else the picture's file
+    /// name, else "Untitled".
+    fn work_title(&self) -> String {
+        let Some(s) = &self.session else { return "Untitled".into() };
+        if let Some(t) = s.model.as_ref().map(|m| m.title.clone()).filter(|t| !t.is_empty()) {
+            return t;
+        }
+        std::fs::read_to_string(s.dir.join(PICTURE_NAME_FILE))
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+
+    /// Which design step (1 to 3) a job `secs` old has reached, from what it wrote.
+    fn design_step(&self, secs: f64) -> usize {
+        let started = SystemTime::now() - std::time::Duration::from_secs_f64(secs);
+        let newer = |f: &str| {
+            self.session
+                .as_ref()
+                .and_then(|s| std::fs::metadata(s.dir.join(f)).and_then(|m| m.modified()).ok())
+                .is_some_and(|t| t > started)
+        };
+        if newer("model.json") { 3 } else if newer("preview.png") { 2 } else { 1 }
+    }
+
+    /// Print files done and in all, for the running export.
+    fn export_counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        (self.export_progress.0.load(Ordering::Relaxed), self.export_progress.1.load(Ordering::Relaxed))
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1186,6 +1398,9 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         self.handle_worker(&ctx, now);
         self.poll_download(&ctx);
+        if let Some(d) = self.pending_open.take() {
+            self.open_session(&ctx, &d);
+        }
         self.poll_files(&ctx, now, false);
         // Keep polling the session folder even when idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -1251,7 +1466,16 @@ impl eframe::App for App {
             if settings {
                 self.settings_open = true;
             }
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        }
+        // Esc stops a running design (its card says so) when no dialog is open.
+        if !self.dialog_open()
+            && self.busy.is_some()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            sf_agent::jobs::stop();
+        }
+        if self.dialog_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.settings_open = false;
             self.designer_open = false;
             self.export_review = None;

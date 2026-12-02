@@ -283,7 +283,35 @@ impl App {
             };
             // Without a picture or a designer there is nothing to build: no dead
             // button, just the reason and the next step.
-            let design = if has_image && !backend_ok && !busy {
+            let blocked = !busy && self.job_end.as_ref().is_some_and(|e| e.blocked);
+            if blocked {
+                // The designer can't run until later: choosing another one is the next step.
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Choose another designer…").strong().color(Color32::from_rgb(25, 20, 12)))
+                            .fill(ACCENT)
+                            .left_text("")
+                            .right_text("")
+                            .min_size(egui::vec2(ui.available_width(), 34.0)),
+                    )
+                    .clicked()
+                {
+                    self.settings_open = true;
+                }
+            }
+            let who = match self.backend {
+                Backend::Api => "the Claude API",
+                Backend::ClaudeCode => "Claude Code",
+                Backend::Codex => "Codex",
+            };
+            let _ = who;
+            let design = if blocked {
+                // No retry while the limit holds: the reason is said once, below.
+                ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
+            } else if busy && has_image {
+                // The job's card (with Stop) takes the button's place while it runs.
+                ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
+            } else if has_image && !backend_ok && !busy {
                 ui.label(RichText::new("Building needs a designer: set one up above.").small().weak())
             } else if has_image {
                 ui.add_enabled(ready, button.left_text("").right_text("").min_size(egui::vec2(ui.available_width(), 34.0)))
@@ -304,19 +332,14 @@ impl App {
             }
         }
 
-        // Progress.
+        // Progress: the design job's card (stages, time so far, a time range and Stop),
+        // or how the last one ended.
         if let Some((b, t0)) = self.busy {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                let secs = (now - t0).max(0.0) as u64;
-                let who = match b {
-                    Backend::Api => "Claude is designing",
-                    Backend::ClaudeCode => "Claude Code is designing",
-                    Backend::Codex => "GPT Sol is designing",
-                };
-                ui.label(RichText::new(format!("{who}… {}:{:02}", secs / 60, secs % 60)).weak());
-            });
+            self.job_card(ui, b, (now - t0).max(0.0));
+        } else if let Some(end) = self.job_end.clone() {
+            ui.add_space(4.0);
+            self.job_end_card(ui, &end, now);
         }
 
         // Chat.
@@ -394,6 +417,103 @@ impl App {
 
         self.settings_window(&ctx);
         self.designer_window(&ctx);
+    }
+
+    /// The running design job: what it is doing (step N of 3, the done ones ticked),
+    /// the time so far, the usual time range, and Stop (also Esc).
+    fn job_card(&mut self, ui: &mut egui::Ui, b: Backend, secs: f64) {
+        let who = match b {
+            Backend::Api => "Claude",
+            Backend::ClaudeCode => "Claude Code",
+            Backend::Codex => "Codex",
+        };
+        let step = self.design_step(secs);
+        let steps = ["Draw the shape", "Fit the printable bricks", "Check the build"];
+        let s = secs as u64;
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(egui::Stroke::new(1.0, Color32::from_gray(70)))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.add(egui::Label::new(RichText::new(format!("{who} is designing · {}:{:02}", s / 60, s % 60)).strong()).wrap());
+                });
+                // A time range that shrinks as the job runs, and says so when it runs long.
+                let m = s / 60;
+                let left = if m < 9 {
+                    format!("Step {step} of 3 · about {} to {} minutes left", 3u64.saturating_sub(m).max(1), 10 - m)
+                } else {
+                    format!("Step {step} of 3 · taking longer than usual; keep waiting or stop and try again")
+                };
+                ui.label(RichText::new(left).small().weak());
+                ui.add_space(2.0);
+                // Done steps checked, the current one spinning with a "Now" tag, the rest
+                // hollow circles.
+                for (i, name) in steps.iter().enumerate() {
+                    let n = i + 1;
+                    let text = format!("{n}. {name}");
+                    if n < step {
+                        super::done_label(ui, RichText::new(text).color(OK));
+                    } else if n == step {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.label(RichText::new(text).color(Color32::from_gray(240)).strong());
+                            ui.label(RichText::new("Now").small().color(Color32::from_gray(200)));
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                            ui.painter().circle_stroke(rect.center(), 5.0, egui::Stroke::new(1.5, Color32::from_gray(140)));
+                            ui.label(RichText::new(text).color(Color32::from_gray(150)));
+                        });
+                    }
+                }
+                ui.add_space(4.0);
+                if ui
+                    .add(egui::Button::new("Stop").min_size(egui::vec2(72.0, 32.0)))
+                    .on_hover_text("Stop the design (Esc). Your picture is kept.")
+                    .clicked()
+                {
+                    sf_agent::jobs::stop();
+                }
+                ui.add(egui::Label::new(RichText::new("You can keep using the app meanwhile.").small().weak()).wrap());
+            });
+    }
+
+    /// How the last design job ended: calm for a stop; otherwise the plain sentence,
+    /// its fixes, and the raw text in a Details fold.
+    fn job_end_card(&mut self, ui: &mut egui::Ui, end: &super::plain::Plain, now: f64) {
+        use super::plain::Fix;
+        ui.label(RichText::new(&end.message).color(if end.calm || end.blocked { Color32::from_gray(215) } else { ERROR }));
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            for fix in &end.fixes {
+                match fix {
+                    Fix::TryAgain => {
+                        if ui.add(egui::Button::new("Try again").min_size(egui::vec2(0.0, 32.0))).clicked() {
+                            self.start_turn(&ctx, String::new(), true, now);
+                        }
+                    }
+                    Fix::Settings if end.blocked => {}
+                    Fix::Settings => {
+                        if ui.add(egui::Button::new("Choose another designer…").min_size(egui::vec2(0.0, 32.0))).clicked() {
+                            self.settings_open = true;
+                        }
+                    }
+                    Fix::ChooseFolder => {}
+                }
+            }
+        });
+        if let Some(raw) = &end.details {
+            egui::CollapsingHeader::new(RichText::new("Details").small())
+                .id_salt("job-end-details")
+                .show(ui, |ui| {
+                    ui.label(RichText::new(raw).small().monospace().weak());
+                });
+        }
     }
 
     /// Is the chosen designer ready to run on this machine?

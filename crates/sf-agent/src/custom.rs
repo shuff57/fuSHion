@@ -319,6 +319,9 @@ mod imp {
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| loop {
+                    if crate::jobs::export_stopped() {
+                        break;
+                    }
                     let k = next.fetch_add(1, Ordering::SeqCst);
                     let Some(job) = jobs.get(k) else { break };
                     let (key, r) = match job {
@@ -346,6 +349,9 @@ mod imp {
                 });
             }
         });
+        if crate::jobs::export_stopped() {
+            bail!(crate::jobs::STOPPED_MESSAGE);
+        }
         let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
         let mut files = Vec::new();
         let mut rows = Vec::new();
