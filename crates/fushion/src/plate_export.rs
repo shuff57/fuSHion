@@ -37,7 +37,7 @@ pub(crate) fn save(
     archive.by_name(MODEL)?.read_to_string(&mut model)?;
 
     // Orca reads one color per group and uses each object's pid for its filament slot.
-    // IDs 1–44 belong to the printable parts. Leave their triangles and build transforms intact.
+    // Leave the printable parts' IDs, triangles and build transforms intact.
     let colors: BTreeSet<_> = parts.values().map(|material| material.rgb).collect();
     let ids: BTreeMap<_, _> = colors
         .into_iter()

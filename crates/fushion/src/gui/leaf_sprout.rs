@@ -1,6 +1,6 @@
 use crate::leaf_sprout::{
-    BUILD_PLATE_MM, BUILD_PLATE_NAME, KIT_NAME, MAX_SCALE, MIN_SCALE, POST_BRICK_NAME, PRINT_MODEL,
-    PRINT_SIZE_MM, PrintKit, SAMPLE_NAME,
+    BUILD_PLATE_MM, BUILD_PLATE_NAME, FIGURE_PART_COUNT, KIT_NAME, MAX_SCALE, MIN_SCALE,
+    POST_BRICK_NAME, PRINT_MODEL, PRINT_SIZE_MM, PrintKit, SAMPLE_NAME,
 };
 use egui::RichText;
 use std::{
@@ -132,25 +132,25 @@ const STAGES: [(&str, &str, &str); STEP_COUNT as usize] = [
         "Keep supports clear of the stud and socket openings — a stud is the \
          bump on top of a brick. The upper leaves may need support under \
          their overhangs.",
-        "Plate: 200 × 200 mm at 100%.",
+        "See the Build plate tab for the bed size at your chosen scale.",
     ),
     (
         "Stand it up",
-        "Set the three feet on the display base, three studs apart. Build \
+        "Set the two feet on the display base, three studs apart. Build \
          the body from the bottom row up to the top; its part codes \
          (shown in this step) say where each piece goes.",
         "Kit codes: rows B01 to B12, feet first.",
     ),
     (
         "Add the arms and crown",
-        "Push each arm into the side of the body, then place the three crown \
-         pieces on the top row.",
+        "Insert the narrow ends of two connectors into each arm brick. Press the arms \
+         onto the exposed studs, then place the three crown pieces on the top row.",
         "Kit codes: arms B04-A and B04-C; crown on B12.",
     ),
     (
         "Finish the face",
-        "Set the nose between the eyes, then the two lower leaves, then the \
-         two upper leaves.",
+        "Insert two connectors into each nose and leaf brick. Press on the nose first, \
+         then the two lower leaves, then the two upper leaves.",
         "Kit codes: nose B10-B; lower leaves B08-A and B08-C; upper leaves \
          B11-A and B11-C.",
     ),
@@ -513,7 +513,7 @@ impl LeafSprout {
         if export || (send && slicer.is_some()) {
             let destination = super::save_file_dialog(
                 rfd::FileDialog::new().add_filter("3MF", &["3mf"]),
-                &format!("leaf-sprout-r05-{}pct.3mf", kit.percent),
+                &format!("leaf-sprout-socket-bricks-{}pct.3mf", kit.percent),
             );
             match destination {
                 Some(path) => {
@@ -560,7 +560,7 @@ impl LeafSprout {
             KitView::Design => return false,
             KitView::Assembly => {
                 ui.label(RichText::new("Assembly").size(18.0).strong());
-                ui.label(RichText::new("All 43 pieces and the display base, assembled.").weak());
+                ui.label(RichText::new(format!("{FIGURE_PART_COUNT} figure pieces assembled.")).weak());
             }
             KitView::BuildPlate => {
                 ui.label(RichText::new("Build plate").size(18.0).strong());
