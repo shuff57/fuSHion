@@ -20,6 +20,8 @@ pub const KIT_NAME: &str = "leaf-sprout-curved-print-kit.zip";
 pub const PRINT_MODEL: &str = "Assembly.glb";
 pub const BUILD_PLATE_NAME: &str = "leaf-sprout-r05-build-plate.3mf";
 pub const BUILD_PLATE_MM: u16 = 200;
+pub const FIGURE_PART_COUNT: usize = 57;
+pub const BUILD_PART_COUNT: usize = FIGURE_PART_COUNT + 1;
 const BUILD_PLATE: &[u8] = include_bytes!("../assets/leaf-sprout/r05-build-plate.3mf");
 const PLATE_MODEL: &str = "3D/3dmodel.model";
 const IDENTITY_3MF: &str = "transform=\"1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0\"";
@@ -184,8 +186,9 @@ fn scale_build_plate(path: &std::path::Path, factor: f64) -> Result<()> {
         .rsplit_once("<build ")
         .context("R05 build plate is missing its build section")?;
     ensure!(
-        build.matches("<item ").count() == 44 && build.matches(IDENTITY_3MF).count() == 44,
-        "Expected 43 bricks and a base with baked build-plate positions"
+        build.matches("<item ").count() == BUILD_PART_COUNT
+            && build.matches(IDENTITY_3MF).count() == BUILD_PART_COUNT,
+        "Expected {BUILD_PART_COUNT} pieces with baked build-plate positions"
     );
     let transform = format!("transform=\"{factor} 0 0 0 {factor} 0 0 0 {factor} 0 0 0\"");
     let mut export = ZipWriter::new(fs::File::create(path)?);
@@ -354,7 +357,7 @@ mod tests {
             .rsplit_once("<build ")
             .unwrap();
         assert_eq!(scaled_geometry, original_geometry);
-        assert_eq!(original_items.matches(IDENTITY_3MF).count(), 44);
+        assert_eq!(original_items.matches(IDENTITY_3MF).count(), BUILD_PART_COUNT);
         assert_eq!(
             scaled_items,
             original_items.replace(IDENTITY_3MF, "transform=\"1.5 0 0 0 1.5 0 0 0 1.5 0 0 0\"")
@@ -371,10 +374,9 @@ mod tests {
             .collect();
         assert_eq!(
             names.iter().filter(|name| name.starts_with("STL/")).count(),
-            43
+            BUILD_PART_COUNT
         );
-        // R05: 43 pieces and three fit coupons (L2 2×4, X2 plate, E3 1×2).
-        assert_eq!(names.len(), 46);
+        assert_eq!(names.len(), BUILD_PART_COUNT + 3);
         for name in names {
             let old = read_entry(&mut original_zip, &name).unwrap();
             let new = read_entry(&mut scaled_zip, &name).unwrap();

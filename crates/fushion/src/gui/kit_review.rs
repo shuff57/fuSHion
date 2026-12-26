@@ -521,7 +521,7 @@ mod tests {
     use std::io::Read;
 
     #[test]
-    fn filament_handoff_preserves_the_44_object_layout_and_embeds_the_spool() {
+    fn filament_handoff_preserves_the_full_layout_and_embeds_the_spool() {
         let folder = tempfile::tempdir().unwrap();
         let filament = sf_core::filament::library()
             .iter()
@@ -536,7 +536,8 @@ mod tests {
         setup.set_session(folder.path());
         let review = KitReview::load().unwrap();
         let materials = review.plate_materials(&setup);
-        assert_eq!(materials.len(), 44);
+        assert_eq!(materials.len(), crate::leaf_sprout::BUILD_PART_COUNT);
+        assert!(materials.contains_key("3.40 mm connector 14"));
         assert_eq!(materials["B12-B"].rgb, filament.rgb);
         let kit = crate::leaf_sprout::build_print_kit(150).unwrap();
         let source = kit.path(crate::leaf_sprout::BUILD_PLATE_NAME);
@@ -556,7 +557,10 @@ mod tests {
             .unwrap()
             .read_to_string(&mut exported_model)
             .unwrap();
-        assert_eq!(exported_model.matches(" pindex=\"0\"").count(), 44);
+        assert_eq!(
+            exported_model.matches(" pindex=\"0\"").count(),
+            crate::leaf_sprout::BUILD_PART_COUNT
+        );
         for (before, after) in original_model
             .split("<mesh>")
             .skip(1)
@@ -581,13 +585,35 @@ mod tests {
     #[test]
     fn saved_color_applies_to_both_r05_views_and_preserves_accent_meshes() {
         let session = tempfile::tempdir().unwrap();
-        let mut review = KitReview::load().unwrap();
         let name = "Leaf-upper-L";
+        // Use a small second mesh to exercise the accent rule independently of the kit's geometry.
+        let load_with_accent = || {
+            let mut review = KitReview::load().unwrap();
+            let mut model = review.assembly.model.clone();
+            let mut accent = model
+                .placements
+                .iter()
+                .find(|part| part_name(part) == name)
+                .unwrap()
+                .clone();
+            accent.color = 2007;
+            let CustomKind::Detail { mesh, .. } = &mut accent.custom.as_mut().unwrap().kind else {
+                unreachable!()
+            };
+            let mut detail = model.meshes[mesh.as_str()].clone();
+            detail.indices.truncate(3);
+            *mesh = "test-leaf-accent".into();
+            model.meshes.insert(mesh.clone(), detail);
+            model.placements.push(accent);
+            review.assembly = ModelReview::new(model, viewer::Preset::Iso, None);
+            review
+        };
+        let mut review = load_with_accent();
         review.set_color_session(session.path());
         review.colors.insert(name.into(), 4);
         review.save_colors().unwrap();
 
-        let mut reopened = KitReview::load().unwrap();
+        let mut reopened = load_with_accent();
         reopened.set_color_session(session.path());
         let leaf_colors = |model: &Model| {
             model

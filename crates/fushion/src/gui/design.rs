@@ -194,7 +194,10 @@ impl App {
         ui.add_space(8.0);
         if self.leaf_sprout_source {
             ui.label(
-                RichText::new("Matched the Leaf Sprout print kit — 43 pieces and a display base.")
+                RichText::new(format!(
+                    "Matched the Leaf Sprout print kit with {} pieces and a display base.",
+                    crate::leaf_sprout::FIGURE_PART_COUNT
+                ))
                     .small()
                     .weak(),
             );
