@@ -2,10 +2,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
+    sync::OnceLock,
 };
-
-#[cfg(target_os = "linux")]
-use std::sync::OnceLock;
 
 use egui::RichText;
 use serde::{Deserialize, Serialize};
@@ -317,14 +315,15 @@ impl PrintSetup {
     ) -> bool {
         let picked = self.spool(code);
         super::report::swatch(ui, picked.map_or(rgb, |f| f.rgb), 18.0, false);
-        let original = picked.map(|f| f.id);
+        // Preserve unknown saved IDs until the user explicitly picks or resets.
+        let original = self.choices.filaments.get(&code).copied();
         let mut selection = original;
         let combo = egui::ComboBox::from_id_salt(("r05-spool", &self.session, code))
             .width(ui.available_width())
             .height(320.0)
             .truncate()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .selected_text(picked.map_or_else(|| format!("{name} (model color)"), Filament::label))
+            .selected_text(picked.map_or_else(|| format!("{name} (model color)"), spool_label))
             .show_ui(ui, |ui| {
                 let opening = !self.spool_search.contains_key(&code);
                 let search = self.spool_search.entry(code).or_default();
@@ -546,13 +545,32 @@ impl SpoolSearch {
         scroll.show_rows(ui, row_height, self.results.len(), |ui, rows| {
             for f in &self.results[rows] {
                 let button =
-                    egui::Button::selectable(*selection == Some(f.id), f.label()).truncate();
+                    egui::Button::selectable(*selection == Some(f.id), spool_label(f)).truncate();
                 if ui.add(button).on_hover_text(spool_details(f)).clicked() {
                     *selection = Some(f.id);
                     ui.close();
                 }
             }
         });
+    }
+}
+
+/// Only ambiguous labels need an ID. Keep it visible even if the name is truncated.
+fn spool_label(f: &Filament) -> String {
+    static DUPLICATES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let duplicates = DUPLICATES.get_or_init(|| {
+        let mut seen = BTreeSet::new();
+        filament::library()
+            .iter()
+            .map(Filament::label)
+            .filter(|label| !seen.insert(label.clone()))
+            .collect()
+    });
+    let label = f.label();
+    if duplicates.contains(&label) {
+        format!("#{} · {label}", f.id)
+    } else {
+        label
     }
 }
 
@@ -717,6 +735,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identical_catalog_labels_are_distinguishable_without_hovering() {
+        let a = filament::by_id(2820).unwrap();
+        let b = filament::by_id(4368).unwrap();
+        assert_eq!(a.label(), b.label());
+        assert_ne!(a.rgb, b.rgb);
+        assert!(spool_label(a).starts_with("#2820 "));
+        assert!(spool_label(b).starts_with("#4368 "));
+    }
+
+    #[test]
     fn search_covers_the_filtered_catalog_including_same_name_swatches() {
         let rgb = [255; 3];
         let mut prefs = FilamentPrefs {
@@ -820,6 +848,9 @@ mod tests {
 
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
+        // The second row has a saved swatch missing from this catalog.
+        let path = first.path().join("r05-print-setup.json");
+        std::fs::write(&path, r#"{"filaments":{"2":4294967295}}"#).unwrap();
         let mut setup = PrintSetup::default();
         setup.set_session(first.path());
         let spool = filament::library()
@@ -834,8 +865,10 @@ mod tests {
         assert_eq!(setup.spool(1), Some(spool));
         assert_eq!(setup.spool(2), None);
 
+        // A filter can hide the assigned PETG without changing the assignment.
+        setup.choices.family = "PLA".into();
         click(&mut setup, &spool.label());
-        let labels = frame(&mut setup, vec![Event::Paste("missing-filament".into())]);
+        let labels = frame(&mut setup, vec![Event::Paste(format!("#{}", spool.id))]);
         assert!(
             labels
                 .keys()
@@ -843,7 +876,7 @@ mod tests {
         );
         click(&mut setup, "Clear");
         assert!(setup.spool_search[&1].query.is_empty());
-        let nearest = setup.spool_search[&1].results[0].label();
+        let nearest = spool_label(setup.spool_search[&1].results[0]);
         assert!(frame(&mut setup, vec![]).contains_key(&nearest));
         assert_eq!(setup.spool(1), Some(spool));
         frame(&mut setup, vec![Event::Text("blue".into())]);
@@ -866,10 +899,17 @@ mod tests {
         assert!(!setup.set_session(first.path()));
         assert_eq!(setup.spool_search[&2].query, "red");
         setup.set_session(second.path());
+        frame(&mut setup, vec![]);
         assert!(setup.spool_search.is_empty());
         assert_eq!(setup.spool(1), None);
         setup.set_session(first.path());
         assert_eq!(setup.spool(1), Some(spool));
+        assert_eq!(setup.choices.filaments[&2], u32::MAX);
+
+        click(&mut setup, "Ink (model color)");
+        click(&mut setup, "Use the model's own color");
+        let saved: Choices = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.filaments, BTreeMap::from([(1, spool.id)]));
 
         click(&mut setup, &spool.label());
         click(&mut setup, "Use the model's own color");
